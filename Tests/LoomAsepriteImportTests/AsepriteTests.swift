@@ -1,4 +1,7 @@
 import XCTest
+import LoomGame
+import LoomCore
+import LoomCompiler
 @testable import LoomAsepriteImport
 
 final class AsepriteBuilder {
@@ -278,5 +281,146 @@ final class LoomAsepriteImportTests: XCTestCase {
 
         b.bytes.append(contentsOf: frameHeader.bytes)
         return b.build()
+    }
+}
+
+func makeStackedAseprite() -> [UInt8] {
+    func layer(_ name: String) -> [UInt8] {
+        let l = AsepriteBuilder()
+        l.u16(1) // visible
+        l.u16(0) // normal
+        l.u16(0) // child
+        l.u16(4) // w
+        l.u16(4) // h
+        l.u16(0) // blend
+        l.u8(255)
+        l.zeros(3)
+        l.string(name)
+        return l.bytes
+    }
+    func solid(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8, _ n: Int) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(n * 4)
+        for _ in 0 ..< n { out.append(r); out.append(g); out.append(b); out.append(a) }
+        return out
+    }
+    func cel(_ layer: Int, _ x: Int, _ y: Int, _ w: Int, _ h: Int, _ pixels: [UInt8]) -> [UInt8] {
+        let c = AsepriteBuilder()
+        c.u16(layer); c.i16(x); c.i16(y); c.u8(255); c.u16(0); c.i16(0); c.zeros(5)
+        c.u16(w); c.u16(h)
+        c.bytes.append(contentsOf: pixels)
+        return c.bytes
+    }
+    let b = AsepriteBuilder()
+    b.u32(0); b.u16(0xA5E0); b.u16(2); b.u16(4); b.u16(4); b.u16(32); b.u32(0)
+    b.u16(0); b.u32(0); b.u32(0); b.u8(0); b.zeros(3); b.u16(0); b.zeros(2)
+    b.zeros(4); b.zeros(4); b.zeros(84)
+
+    var f0 = AsepriteBuilder()
+    f0.chunk(0x2004, layer("bg"))
+    f0.chunk(0x2004, layer("fg"))
+    f0.chunk(0x2005, cel(0, 0, 0, 4, 4, solid(255, 0, 0, 255, 16)))
+    f0.chunk(0x2005, cel(1, 0, 0, 2, 2, solid(0, 0, 255, 128, 4)))
+    let tag = AsepriteBuilder()
+    tag.u16(1); tag.zeros(8); tag.u16(0); tag.u16(1); tag.u8(0); tag.u16(0); tag.zeros(6)
+    tag.zeros(3); tag.u8(0); tag.string("run")
+    f0.chunk(0x2018, tag.bytes)
+
+    var f1 = AsepriteBuilder()
+    f1.chunk(0x2005, cel(0, 0, 0, 4, 4, solid(0, 255, 0, 255, 16)))
+
+    for (i, frameBody) in [f0, f1].enumerated() {
+        var frame = AsepriteBuilder()
+        frame.bytes.append(contentsOf: [0xFA, 0xF1])
+        frame.u16(i == 0 ? 5 : 1) // chunk count
+        frame.u16(100)
+        frame.zeros(2)
+        frame.u32(0)
+        frame.bytes.append(contentsOf: frameBody.bytes)
+        let frameSize = frame.bytes.count + 4
+        var frameHeader = AsepriteBuilder()
+        frameHeader.u32(frameSize)
+        frameHeader.bytes.append(contentsOf: frame.bytes)
+        b.bytes.append(contentsOf: frameHeader.bytes)
+    }
+    return b.build()
+}
+
+final class LoomAsepriteCompositorTests: XCTestCase {
+    func testCompositesLayersInOrderWithOpacity() throws {
+        let doc = try LoomAseprite.parse(makeStackedAseprite())
+        let frames = try doc.compositedFrames()
+        XCTAssertEqual(frames.count, 2)
+        func px(_ f: [UInt8], _ x: Int, _ y: Int) -> [UInt8] {
+            let i = (y * 4 + x) * 4
+            return [f[i], f[i + 1], f[i + 2], f[i + 3]]
+        }
+        XCTAssertEqual(px(frames[0].pixels, 0, 0), [127, 0, 128, 255]) // 50% blue over red
+        XCTAssertEqual(px(frames[0].pixels, 2, 2), [255, 0, 0, 255])
+        XCTAssertEqual(px(frames[1].pixels, 0, 0), [0, 255, 0, 255])
+    }
+
+    func testBuildsSpriteSheetWithTagClips() throws {
+        let doc = try LoomAseprite.parse(makeStackedAseprite())
+        let build = try doc.makeSpriteSheet(named: "hero", columns: 2)
+        XCTAssertEqual(build.sheet.frameWidth, 4)
+        XCTAssertEqual(build.sheet.frameHeight, 4)
+        XCTAssertEqual(build.sheet.columns, 2)
+        XCTAssertEqual(build.art.width, 8)
+        XCTAssertEqual(build.art.height, 4)
+        XCTAssertEqual(build.art.palette.count, 4) // transparent + red + blended blue + green
+        XCTAssertEqual(build.art.indices.count, 32)
+        let clip = build.sheet.clips.first { $0.name == "run" }
+        XCTAssertEqual(clip?.frames, [0, 1])
+        XCTAssertEqual(build.sheet.clips.count, 1)
+    }
+
+    func testRefusesMoreThanSixtyColors() throws {
+        let b = AsepriteBuilder()
+        b.u32(0); b.u16(0xA5E0); b.u16(1); b.u16(8); b.u16(8); b.u16(32); b.u32(0)
+        b.u16(0); b.u32(0); b.u32(0); b.u8(0); b.zeros(3); b.u16(0); b.zeros(2)
+        b.zeros(4); b.zeros(4); b.zeros(84)
+        var f0 = AsepriteBuilder()
+        let layer = AsepriteBuilder()
+        layer.u16(1); layer.u16(0); layer.u16(0); layer.u16(8); layer.u16(8); layer.u16(0); layer.u8(255); layer.zeros(3); layer.string("many")
+        f0.chunk(0x2004, layer.bytes)
+        let cel = AsepriteBuilder()
+        cel.u16(0); cel.i16(0); cel.i16(0); cel.u8(255); cel.u16(0); cel.i16(0); cel.zeros(5)
+        cel.u16(8); cel.u16(8)
+        for i in 0 ..< 64 {
+            cel.u8(i); cel.u8(64 + i); cel.u8(128 + i); cel.u8(255)
+        }
+        f0.chunk(0x2005, cel.bytes)
+        var frame = AsepriteBuilder()
+        frame.bytes.append(contentsOf: [0xFA, 0xF1])
+        frame.u16(2)
+        frame.u16(100)
+        frame.zeros(2)
+        frame.u32(0)
+        frame.bytes.append(contentsOf: f0.bytes)
+        let frameSize = frame.bytes.count + 4
+        var frameHeader = AsepriteBuilder()
+        frameHeader.u32(frameSize)
+        frameHeader.bytes.append(contentsOf: frame.bytes)
+        b.bytes.append(contentsOf: frameHeader.bytes)
+        let doc = try LoomAseprite.parse(b.build())
+        XCTAssertThrowsError(try doc.makeSpriteSheet(named: "tooMany", columns: 1)) { error in
+            guard let e = error as? LoomAsepriteError else { return XCTFail("unexpected \(error)") }
+            XCTAssertTrue(e.message.contains("colours"))
+        }
+    }
+
+    func testCompilesSpriteSheetFromAsepriteThroughCompiler() throws {
+        let bytes = makeStackedAseprite()
+        let modules: LoomModuleResolver = { _, _ in
+            LoomModuleSource(id: "hero.aseprite", text: "", bytes: bytes)
+        }
+        let document = try LoomCompiler.compile("""
+        spritesheet hero(aseprite: "hero.aseprite")
+        VStack {
+            Sprite("hero", clip: "run", scale: 1)
+        }
+        """, modules: modules, sourceID: "main.loom")
+        XCTAssertNotNil(document)
     }
 }
