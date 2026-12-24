@@ -930,6 +930,19 @@ public final class LayoutEngine {
                 }
             }
             return CGSize(width: inner.width.isFinite ? inner.width : 320, height: inner.height.isFinite ? inner.height : 320)
+        case .bind where e.layoutParent == nil:
+            let children = e.layoutChildren
+            guard !children.isEmpty else { return .zero }
+            var size = CGSize.zero
+            for c in children {
+                let cs = place ? CGSize(width: 0, height: 0) : self.size(c, inner)
+                size = CGSize(width: max(size.width, cs.width), height: max(size.height, cs.height))
+                if !place { continue }
+                self.place(c, CGRect(x: origin.x, y: origin.y,
+                                     width: inner.width.isFinite ? inner.width : max(cs.width, 0),
+                                     height: inner.height.isFinite ? inner.height : max(cs.height, 0)))
+            }
+            return size
         case .zstack, .group, .conditional, .forEach, .bind, .scene3D:
             let children = e.layoutChildren
             guard !children.isEmpty else { return .zero }
