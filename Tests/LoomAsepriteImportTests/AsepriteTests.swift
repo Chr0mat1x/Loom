@@ -562,6 +562,22 @@ final class LoomAsepriteCompositorTests: XCTestCase {
         XCTAssertEqual(build.sheet.clips.count, 1)
     }
 
+    func testRefusesFramesThatCompositeBeyondTheLimit() throws {
+        let b = AsepriteBuilder()
+        b.header(frames: 5, width: 4096, height: 4096, depth: 8)
+        for index in 0 ..< 5 {
+            var body = AsepriteBuilder()
+            if index == 0 { body.chunk(0x2004, layerChunk("a")) }
+            body.chunk(0x2005, rawCel(layer: 0, width: 1, height: 1, pixels: [1]))
+            b.bytes.append(contentsOf: b.frame(body.bytes, duration: 100, chunkCount: index == 0 ? 2 : 1))
+        }
+        let doc = try LoomAseprite.parse(b.build())
+        XCTAssertThrowsError(try doc.compositedFrames()) { error in
+            guard let e = error as? LoomAsepriteError else { return XCTFail("unexpected error \(error)") }
+            XCTAssertTrue(e.message.contains("composite"))
+        }
+    }
+
     func testRefusesMoreThanSixtyColors() throws {
         let b = AsepriteBuilder()
         b.header(frames: 1, width: 8, height: 8, depth: 32)

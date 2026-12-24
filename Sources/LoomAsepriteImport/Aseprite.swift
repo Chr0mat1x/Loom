@@ -132,6 +132,7 @@ public enum LoomAseprite {
     static let frameMagic: UInt16 = 0xF1FA
     static let maxBytes = 1 << 26
     static let maxUnpacked = 1 << 24
+    static let maxComposite = 1 << 28
     static let maxSide = 4096
     static let maxFrames = 4096
     static let maxLayers = 256

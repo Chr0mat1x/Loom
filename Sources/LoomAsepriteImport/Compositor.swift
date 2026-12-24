@@ -17,6 +17,9 @@ extension LoomAsepriteDocument {
     public func compositedFrames() throws -> [LoomAsepriteCompositedFrame] {
         let canvasW = width, canvasH = height
         let cellBytes = canvasW * canvasH * 4
+        guard cellBytes * max(1, frames.count) <= LoomAseprite.maxComposite else {
+            throw LoomAsepriteError("aseprite frames composite to more than \(LoomAseprite.maxComposite >> 20) MB")
+        }
         var frames: [LoomAsepriteCompositedFrame] = []
         frames.reserveCapacity(self.frames.count)
         for frame in self.frames {
