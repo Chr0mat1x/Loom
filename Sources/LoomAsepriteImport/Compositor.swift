@@ -5,7 +5,7 @@ public struct LoomAsepriteCompositedFrame: Equatable {
     public let duration: Int
     public let width: Int
     public let height: Int
-    public let pixels: [UInt8] // RGBA, straight alpha
+    public let pixels: [UInt8]
 }
 
 public struct LoomAsepriteSpriteBuild: Equatable {
@@ -14,11 +14,6 @@ public struct LoomAsepriteSpriteBuild: Equatable {
 }
 
 extension LoomAsepriteDocument {
-    /// Composites every frame into one canvas-sized RGBA bitmap.
-    ///
-    /// Cels are drawn in Aseprite's render order (`layerIndex + zIndex`, ties by
-    /// `zIndex`, per the spec NOTE.5). Group layers organize without drawing;
-    /// non-normal blend modes fall back to source-over.
     public func compositedFrames() throws -> [LoomAsepriteCompositedFrame] {
         let canvasW = width, canvasH = height
         let cellBytes = canvasW * canvasH * 4
@@ -32,21 +27,22 @@ extension LoomAsepriteDocument {
             }
             for cel in ordered {
                 guard layers[cel.layer].visible else { continue }
-                guard let rgba = try resolvedRGBA(cel: cel, chain: 0) else { continue }
-                blend(rgba: rgba, cel: cel, into: &canvas, canvasWidth: canvasW, canvasHeight: canvasH)
+                guard let source = resolvedCel(cel, chain: 0) else { continue }
+                guard let rgba = try decodeRGBA(source) else { continue }
+                blend(rgba: rgba, cel: cel, width: source.width, height: source.height, into: &canvas, canvasWidth: canvasW, canvasHeight: canvasH)
             }
             frames.append(LoomAsepriteCompositedFrame(duration: frame.duration, width: canvasW, height: canvasH, pixels: canvas))
         }
         return frames
     }
 
-    private func resolvedRGBA(cel: LoomAsepriteDocument.Cel, chain: Int) throws -> [UInt8]? {
+    private func resolvedCel(_ cel: LoomAsepriteDocument.Cel, chain: Int) -> LoomAsepriteDocument.Cel? {
         if case let .linked(frame) = cel.kind {
             guard chain < frames.count + 1 else { return nil }
             guard frame < frames.count, let source = frames[frame].cels.first(where: { $0.layer == cel.layer }) else { return nil }
-            return try resolvedRGBA(cel: source, chain: chain + 1)
+            return resolvedCel(source, chain: chain + 1)
         }
-        return try decodeRGBA(cel)
+        return cel
     }
 
     private func decodeRGBA(_ cel: LoomAsepriteDocument.Cel) throws -> [UInt8]? {
@@ -78,9 +74,9 @@ extension LoomAsepriteDocument {
         return out
     }
 
-    private func blend(rgba: [UInt8], cel: LoomAsepriteDocument.Cel, into canvas: inout [UInt8], canvasWidth: Int, canvasHeight: Int) {
+    private func blend(rgba: [UInt8], cel: LoomAsepriteDocument.Cel, width: Int, height: Int, into canvas: inout [UInt8], canvasWidth: Int, canvasHeight: Int) {
         let opacity = Float(cel.opacity) / 255.0
-        let celWidth = cel.width, celHeight = cel.height
+        let celWidth = width, celHeight = height
         for j in 0 ..< celHeight {
             let cy = cel.y + j
             guard cy >= 0, cy < canvasHeight else { continue }
@@ -106,8 +102,6 @@ extension LoomAsepriteDocument {
 }
 
 extension LoomAsepriteDocument {
-    /// Builds a quantized `LoomSpriteSheet` atlas from the composited frames,
-    /// with clips derived from the tag chunks and FPS from frame durations.
     public func makeSpriteSheet(named: String, columns: Int? = nil, margin: Int = 0, spacing: Int = 0, frameWidth: Int? = nil, frameHeight: Int? = nil) throws -> LoomAsepriteSpriteBuild {
         let composited = try compositedFrames()
         guard !composited.isEmpty else { throw LoomAsepriteError("aseprite has no frames") }

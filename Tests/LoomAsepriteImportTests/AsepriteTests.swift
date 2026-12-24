@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 import LoomGame
 import LoomCore
@@ -21,6 +22,40 @@ final class AsepriteBuilder {
         bytes.append(contentsOf: body)
     }
 
+    func header(frames: Int, width: Int, height: Int, depth: Int, transparentIndex: Int = 0, flags: Int = 0) {
+        u32(0)
+        u16(0xA5E0)
+        u16(frames)
+        u16(width)
+        u16(height)
+        u16(depth)
+        u32(flags)
+        u16(0)
+        u32(0)
+        u32(0)
+        u8(transparentIndex)
+        zeros(3)
+        u16(0)
+        zeros(2)
+        zeros(4)
+        zeros(4)
+        zeros(84)
+    }
+
+    func frame(_ body: [UInt8], duration: Int, chunkCount: Int) -> [UInt8] {
+        var out = AsepriteBuilder()
+        out.bytes.append(contentsOf: [0xFA, 0xF1])
+        out.u16(chunkCount)
+        out.u16(duration)
+        out.zeros(2)
+        out.u32(0)
+        out.bytes.append(contentsOf: body)
+        var header = AsepriteBuilder()
+        header.u32(out.bytes.count + 4)
+        header.bytes.append(contentsOf: out.bytes)
+        return header.bytes
+    }
+
     func build() -> [UInt8] {
         let size = bytes.count
         for i in 0 ..< 4 {
@@ -30,124 +65,193 @@ final class AsepriteBuilder {
     }
 }
 
+func layerChunk(_ name: String, visible: Bool = true) -> [UInt8] {
+    let l = AsepriteBuilder()
+    l.u16(visible ? 1 : 0)
+    l.u16(0)
+    l.u16(0)
+    l.u16(4)
+    l.u16(4)
+    l.u16(0)
+    l.u8(255)
+    l.zeros(3)
+    l.string(name)
+    return l.bytes
+}
+
+func celChunk(type: Int, layer: Int, x: Int, y: Int, opacity: Int = 255, body: [UInt8]) -> [UInt8] {
+    let c = AsepriteBuilder()
+    c.u16(layer)
+    c.i16(x)
+    c.i16(y)
+    c.u8(opacity)
+    c.u16(type)
+    c.i16(0)
+    c.zeros(5)
+    c.bytes.append(contentsOf: body)
+    return c.bytes
+}
+
+func rawCel(layer: Int, x: Int = 0, y: Int = 0, opacity: Int = 255, width: Int, height: Int, pixels: [UInt8]) -> [UInt8] {
+    let body = AsepriteBuilder()
+    body.u16(width)
+    body.u16(height)
+    body.bytes.append(contentsOf: pixels)
+    return celChunk(type: 0, layer: layer, x: x, y: y, opacity: opacity, body: body.bytes)
+}
+
+func compressedCel(layer: Int, x: Int = 0, y: Int = 0, opacity: Int = 255, width: Int, height: Int, zlib: [UInt8]) -> [UInt8] {
+    let body = AsepriteBuilder()
+    body.u16(width)
+    body.u16(height)
+    body.bytes.append(contentsOf: zlib)
+    return celChunk(type: 2, layer: layer, x: x, y: y, opacity: opacity, body: body.bytes)
+}
+
+func linkedCel(layer: Int, x: Int = 0, y: Int = 0, opacity: Int = 255, frame: Int) -> [UInt8] {
+    let body = AsepriteBuilder()
+    body.u16(frame)
+    return celChunk(type: 1, layer: layer, x: x, y: y, opacity: opacity, body: body.bytes)
+}
+
+func tagChunk(_ tags: [(name: String, from: Int, to: Int, direction: Int)]) -> [UInt8] {
+    let t = AsepriteBuilder()
+    t.u16(tags.count)
+    t.zeros(8)
+    for tag in tags {
+        t.u16(tag.from)
+        t.u16(tag.to)
+        t.u8(tag.direction)
+        t.u16(0)
+        t.zeros(6)
+        t.zeros(3)
+        t.u8(0)
+        t.string(tag.name)
+    }
+    return t.bytes
+}
+
+func sliceChunk(name: String, flags: Int, count: Int = 1, _ entries: (AsepriteBuilder) -> Void) -> [UInt8] {
+    let s = AsepriteBuilder()
+    s.u32(count)
+    s.u32(flags)
+    s.u32(0)
+    s.string(name)
+    entries(s)
+    return s.bytes
+}
+
+struct DeflateBits {
+    var bytes: [UInt8] = []
+    private var pending: UInt32 = 0
+    private var pendingBits = 0
+
+    mutating func bits(_ value: Int, _ count: Int) {
+        pending |= UInt32(value) << UInt32(pendingBits)
+        pendingBits += count
+        while pendingBits >= 8 {
+            bytes.append(UInt8(truncatingIfNeeded: pending))
+            pending >>= 8
+            pendingBits -= 8
+        }
+    }
+
+    mutating func symbol(_ value: Int, _ count: Int) {
+        for shift in stride(from: count - 1, through: 0, by: -1) { bits((value >> shift) & 1, 1) }
+    }
+
+    mutating func finish() -> [UInt8] {
+        if pendingBits > 0 { bytes.append(UInt8(truncatingIfNeeded: pending)) }
+        pending = 0
+        pendingBits = 0
+        return bytes
+    }
+}
+
+func zlibOfZeros(_ count: Int) -> [UInt8] {
+    var writer = DeflateBits()
+    writer.bytes = [0x78, 0x9C]
+    writer.bits(1, 1)
+    writer.bits(1, 2)
+    var remaining = count
+    if remaining > 0 {
+        writer.symbol(0x30, 8)
+        remaining -= 1
+    }
+    while remaining >= 258 {
+        writer.symbol(0xC5, 8)
+        writer.bits(0, 5)
+        remaining -= 258
+    }
+    while remaining > 0 {
+        writer.symbol(0x30, 8)
+        remaining -= 1
+    }
+    writer.symbol(0, 7)
+    var out = writer.finish()
+    let sum = count % 65521
+    out.append(UInt8((sum >> 8) & 0xFF))
+    out.append(UInt8(sum & 0xFF))
+    out.append(0)
+    out.append(1)
+    return out
+}
+
+func asepriteFixture(_ name: String) throws -> [UInt8] {
+    let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/aseprite/\(name)")
+    return Array(try Data(contentsOf: url))
+}
+
 func makeMinimalAseprite(compressedBits: Bool, linked: Bool) -> [UInt8] {
     let b = AsepriteBuilder()
-    // Header (128 bytes)
-    b.u32(0) // file size, filled at the end
-    b.u16(0xA5E0) // magic
-    b.u16(2) // frames
-    b.u16(8) // width
-    b.u16(8) // height
-    b.u16(32) // RGBA
-    b.u32(0) // flags
-    b.u16(0) // deprecated speed
-    b.u32(0)
-    b.u32(0)
-    b.u8(0) // transparent index
-    b.zeros(3)
-    b.u16(0) // colors
-    b.zeros(2)
-    b.zeros(4) // grid position
-    b.zeros(4) // grid size
-    b.zeros(84)
+    b.header(frames: 2, width: 8, height: 8, depth: 32)
 
-    // Frame 0
     var f0 = AsepriteBuilder()
-    var layerBody = AsepriteBuilder()
-    layerBody.u16(1) // flags: visible
-    layerBody.u16(0) // normal layer
-    layerBody.u16(0) // child level
-    layerBody.u16(8) // default width
-    layerBody.u16(8) // default height
-    layerBody.u16(0) // blend: normal
-    layerBody.u8(255) // opacity
-    layerBody.zeros(3)
-    layerBody.string("skin")
-    f0.chunk(0x2004, layerBody.bytes)
+    f0.chunk(0x2004, layerChunk("skin"))
+    f0.chunk(0x2005, rawCel(layer: 0, width: 2, height: 2, pixels: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 255]))
+    f0.chunk(0x2018, tagChunk([(name: "run", from: 0, to: 1, direction: 0)]))
+    f0.chunk(0x2022, sliceChunk(name: "head", flags: 2) { s in
+        s.u32(0)
+        s.i32(5)
+        s.i32(7)
+        s.u32(10)
+        s.u32(12)
+        s.i32(2)
+        s.i32(3)
+    })
 
-    var celBody = AsepriteBuilder()
-    celBody.u16(0) // layer index
-    celBody.i16(0) // x
-    celBody.i16(0) // y
-    celBody.u8(255) // opacity
-    celBody.u16(linked ? 1 : 0) // raw or linked
-    celBody.i16(0) // z-index
-    celBody.zeros(5)
-    if linked {
-        celBody.u16(0) // frame to link
-    } else {
-        celBody.u16(2) // width
-        celBody.u16(2) // height
-        celBody.bytes.append(contentsOf: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 255])
-    }
-    f0.chunk(0x2005, celBody.bytes)
-
-    var tagBody = AsepriteBuilder()
-    tagBody.u16(1)
-    tagBody.zeros(8)
-    tagBody.u16(0) // from
-    tagBody.u16(1) // to
-    tagBody.u8(0) // forward
-    tagBody.u16(0) // repeat
-    tagBody.zeros(6)
-    tagBody.zeros(3) // colour
-    tagBody.u8(0)
-    tagBody.string("run")
-    f0.chunk(0x2018, tagBody.bytes)
-
-    var sliceBody = AsepriteBuilder()
-    sliceBody.u32(1) // count
-    sliceBody.u32(2) // flags: pivot
-    sliceBody.u32(0) // reserved
-    sliceBody.string("head")
-    sliceBody.u32(0) // frame
-    sliceBody.i32(5) // x
-    sliceBody.i32(7) // y
-    sliceBody.u32(10) // width
-    sliceBody.u32(12) // height
-    sliceBody.i32(2) // pivot x
-    sliceBody.i32(3) // pivot y
-    f0.chunk(0x2022, sliceBody.bytes)
-
-    // Frame 1
     var f1 = AsepriteBuilder()
-    var cel1 = AsepriteBuilder()
-    cel1.u16(0)
-    cel1.i16(1)
-    cel1.i16(1)
-    cel1.u8(128)
-    cel1.u16(compressedBits ? 2 : 0)
-    cel1.i16(0)
-    cel1.zeros(5)
-    cel1.u16(2)
-    cel1.u16(2)
-    if compressedBits {
-        cel1.u32(11)
-        cel1.bytes.append(contentsOf: [120, 156, 99, 96, 64, 5, 0, 0, 16, 0, 1]) // zlib of 16 zero bytes
+    if linked {
+        f1.chunk(0x2005, linkedCel(layer: 0, frame: 0))
+    } else if compressedBits {
+        f1.chunk(0x2005, compressedCel(layer: 0, x: 1, y: 1, opacity: 128, width: 2, height: 2, zlib: [120, 156, 99, 96, 64, 5, 0, 0, 16, 0, 1]))
     } else {
-        cel1.bytes.append(contentsOf: repeatElement(0, count: 16))
-    }
-    f1.chunk(0x2005, cel1.bytes)
-
-    // Compose frames
-    func frame(_ body: [UInt8], duration: Int, chunkCount: Int) -> [UInt8] {
-        var out = AsepriteBuilder()
-        let magic: [UInt8] = [0xFA, 0xF1]
-        out.bytes.append(contentsOf: magic)
-        out.u16(chunkCount) // old chunk count
-        out.u16(duration)
-        out.zeros(2)
-        out.u32(0) // new chunk count -> old is used
-        out.bytes.append(contentsOf: body)
-        let size = out.bytes.count + 4
-        var header = AsepriteBuilder()
-        header.u32(size)
-        header.bytes.append(contentsOf: out.bytes)
-        return header.bytes
+        f1.chunk(0x2005, rawCel(layer: 0, x: 1, y: 1, opacity: 128, width: 2, height: 2, pixels: [UInt8](repeating: 0, count: 16)))
     }
 
-    b.bytes.append(contentsOf: frame(f0.bytes, duration: 100, chunkCount: 4))
-    b.bytes.append(contentsOf: frame(f1.bytes, duration: 150, chunkCount: 1))
+    b.bytes.append(contentsOf: b.frame(f0.bytes, duration: 100, chunkCount: 4))
+    b.bytes.append(contentsOf: b.frame(f1.bytes, duration: 150, chunkCount: 1))
+    return b.build()
+}
+
+func makeIndexedAseprite(transparentIndex: Int) -> [UInt8] {
+    let b = AsepriteBuilder()
+    b.header(frames: 1, width: 4, height: 4, depth: 8, transparentIndex: transparentIndex)
+    var body = AsepriteBuilder()
+    body.chunk(0x2004, layerChunk("art"))
+    let palette = AsepriteBuilder()
+    palette.u32(28)
+    palette.u32(0)
+    palette.u32(1)
+    palette.zeros(8)
+    palette.u16(0); palette.u8(10); palette.u8(20); palette.u8(30); palette.u8(255)
+    palette.u16(0); palette.u8(40); palette.u8(50); palette.u8(60); palette.u8(255)
+    body.chunk(0x2019, palette.bytes)
+    body.chunk(0x2005, rawCel(layer: 0, width: 2, height: 2, pixels: [0, 1, 1, 0]))
+    b.bytes.append(contentsOf: b.frame(body.bytes, duration: 100, chunkCount: 3))
     return b.build()
 }
 
@@ -187,7 +291,17 @@ final class LoomAsepriteImportTests: XCTestCase {
 
     func testParsesLinkedCells() throws {
         let doc = try LoomAseprite.parse(makeMinimalAseprite(compressedBits: false, linked: true))
-        XCTAssertEqual(doc.frames[0].cels[0].kind, .linked(frame: 0))
+        XCTAssertEqual(doc.frames[0].cels[0].kind, .raw)
+        XCTAssertEqual(doc.frames[1].cels[0].kind, .linked(frame: 0))
+        XCTAssertEqual(doc.frames[1].cels[0].layer, 0)
+        let frames = try doc.compositedFrames()
+        XCTAssertEqual(frames[1].pixels, frames[0].pixels)
+    }
+
+    func testKeepsTransparentIndexOnlyForIndexedSprites() throws {
+        XCTAssertEqual(try LoomAseprite.parse(makeIndexedAseprite(transparentIndex: 0)).transparentIndex, 0)
+        XCTAssertEqual(try LoomAseprite.parse(makeIndexedAseprite(transparentIndex: 3)).transparentIndex, 3)
+        XCTAssertNil(try LoomAseprite.parse(makeMinimalAseprite(compressedBits: false, linked: false)).transparentIndex)
     }
 
     func testRefusesTilemapCells() {
@@ -207,142 +321,215 @@ final class LoomAsepriteImportTests: XCTestCase {
     }
 
     func testRefusesOversizedCanvas() {
-        var b = AsepriteBuilder()
-        b.u32(0)
-        b.u16(0xA5E0)
-        b.u16(1)
-        b.u16(5000)
-        b.u16(5000)
-        b.u16(32)
-        b.zeros(118)
-        var file = b.build()
-        file[0] = UInt8(file.count & 0xFF)
-        file[1] = UInt8((file.count >> 8) & 0xFF)
-        file[2] = UInt8((file.count >> 16) & 0xFF)
-        file[3] = UInt8((file.count >> 24) & 0xFF)
-        XCTAssertThrowsError(try LoomAseprite.parse(file))
+        let b = AsepriteBuilder()
+        b.header(frames: 1, width: 5000, height: 5000, depth: 32)
+        XCTAssertThrowsError(try LoomAseprite.parse(b.build()))
     }
 
-    private func tilemapCelFile() throws -> [UInt8] {
+    func testRefusesTagPastTheLastFrame() {
         let b = AsepriteBuilder()
-        b.u32(0) // file size, filled below
-        b.u16(0xA5E0)
-        b.u16(1)
-        b.u16(8)
-        b.u16(8)
-        b.u16(32)
-        b.u32(0)
-        b.u16(0)
-        b.u32(0)
-        b.u32(0)
-        b.u8(0)
-        b.zeros(3)
-        b.u16(0)
-        b.zeros(2)
-        b.zeros(4)
-        b.zeros(4)
-        b.zeros(84)
+        b.header(frames: 1, width: 4, height: 4, depth: 32)
+        var body = AsepriteBuilder()
+        body.chunk(0x2004, layerChunk("a"))
+        body.chunk(0x2005, rawCel(layer: 0, width: 1, height: 1, pixels: [1, 2, 3, 4]))
+        body.chunk(0x2018, tagChunk([(name: "run", from: 0, to: 1, direction: 0)]))
+        b.bytes.append(contentsOf: b.frame(body.bytes, duration: 100, chunkCount: 3))
+        XCTAssertThrowsError(try LoomAseprite.parse(b.build())) { error in
+            guard let e = error as? LoomAsepriteError else { return XCTFail("unexpected error \(error)") }
+            XCTAssertTrue(e.message.contains("frames"))
+        }
+    }
 
-        var layerBody = AsepriteBuilder()
-        layerBody.u16(1)
-        layerBody.u16(0)
-        layerBody.u16(0)
-        layerBody.u16(8)
-        layerBody.u16(8)
-        layerBody.u16(0)
-        layerBody.u8(255)
-        layerBody.zeros(3)
-        layerBody.string("skin")
+    func testRefusesLinkedCelThatNamesNoEarlierCelWithPixels() throws {
+        XCTAssertNoThrow(try LoomAseprite.parse(twoFrameFile(second: linkedCel(layer: 0, frame: 0))))
+        XCTAssertThrowsError(try LoomAseprite.parse(twoFrameFile(second: linkedCel(layer: 0, frame: 1))))
+        XCTAssertThrowsError(try LoomAseprite.parse(twoFrameFile(second: linkedCel(layer: 0, frame: 2))))
 
-        var celBody = AsepriteBuilder()
-        celBody.u16(0)
-        celBody.i16(0)
-        celBody.i16(0)
-        celBody.u8(255)
-        celBody.u16(3) // tilemap cell
-        celBody.i16(0)
-        celBody.zeros(5)
+        let b = AsepriteBuilder()
+        b.header(frames: 2, width: 4, height: 4, depth: 32)
+        var f0 = AsepriteBuilder()
+        f0.chunk(0x2004, layerChunk("a"))
+        f0.chunk(0x2004, layerChunk("b"))
+        f0.chunk(0x2005, rawCel(layer: 1, width: 1, height: 1, pixels: [1, 2, 3, 4]))
+        var f1 = AsepriteBuilder()
+        f1.chunk(0x2005, linkedCel(layer: 0, frame: 0))
+        b.bytes.append(contentsOf: b.frame(f0.bytes, duration: 100, chunkCount: 3))
+        b.bytes.append(contentsOf: b.frame(f1.bytes, duration: 100, chunkCount: 1))
+        XCTAssertThrowsError(try LoomAseprite.parse(b.build())) { error in
+            guard let e = error as? LoomAsepriteError else { return XCTFail("unexpected error \(error)") }
+            XCTAssertTrue(e.message.contains("pixels"))
+        }
+    }
 
+    func testRefusesSliceValuesOutOfInt32Range() {
+        func file(flags: Int, width: UInt32, height: UInt32, nineWidth: UInt32 = 1, nineHeight: UInt32 = 1) -> [UInt8] {
+            let b = AsepriteBuilder()
+            b.header(frames: 1, width: 4, height: 4, depth: 32)
+            var body = AsepriteBuilder()
+            body.chunk(0x2004, layerChunk("a"))
+            body.chunk(0x2022, sliceChunk(name: "big", flags: flags) { s in
+                s.u32(0)
+                s.i32(0)
+                s.i32(0)
+                s.u32(Int(width))
+                s.u32(Int(height))
+                if flags & 1 != 0 {
+                    s.i32(0)
+                    s.i32(0)
+                    s.u32(Int(nineWidth))
+                    s.u32(Int(nineHeight))
+                }
+            })
+            b.bytes.append(contentsOf: b.frame(body.bytes, duration: 100, chunkCount: 2))
+            return b.build()
+        }
+        for bytes in [
+            file(flags: 0, width: 0x8000_0000, height: 4),
+            file(flags: 0, width: 4, height: 0xFFFF_FFFF),
+            file(flags: 1, width: 4, height: 4, nineWidth: 0x8000_0000),
+            file(flags: 1, width: 4, height: 4, nineHeight: 0xFFFF_FFFF),
+        ] {
+            XCTAssertThrowsError(try LoomAseprite.parse(bytes)) { error in
+                guard let e = error as? LoomAsepriteError else { return XCTFail("unexpected error \(error)") }
+                XCTAssertTrue(e.message.contains("range"))
+            }
+        }
+        XCTAssertNoThrow(try LoomAseprite.parse(file(flags: 1, width: 4, height: 4)))
+    }
+
+    func testRefusesACelThatUnpacksBeyondTheLimit() {
+        let b = AsepriteBuilder()
+        b.header(frames: 1, width: 4, height: 4, depth: 32)
+        var body = AsepriteBuilder()
+        body.chunk(0x2004, layerChunk("a"))
+        body.chunk(0x2005, compressedCel(layer: 0, width: 4096, height: 4096, zlib: zlibOfZeros(16)))
+        b.bytes.append(contentsOf: b.frame(body.bytes, duration: 100, chunkCount: 2))
+        XCTAssertThrowsError(try LoomAseprite.parse(b.build())) { error in
+            guard let e = error as? LoomAsepriteError else { return XCTFail("unexpected error \(error)") }
+            XCTAssertTrue(e.message.contains("unpack"))
+        }
+    }
+
+    func testRefusesCelsThatUnpackBeyondTheLimitTogether() {
+        let b = AsepriteBuilder()
+        b.header(frames: 1, width: 4, height: 4, depth: 8)
+        var body = AsepriteBuilder()
+        body.chunk(0x2004, layerChunk("a"))
+        body.chunk(0x2005, compressedCel(layer: 0, width: 1, height: 1, zlib: zlibOfZeros(1)))
+        body.chunk(0x2005, compressedCel(layer: 0, width: 4096, height: 4096, zlib: zlibOfZeros(4096 * 4096)))
+        b.bytes.append(contentsOf: b.frame(body.bytes, duration: 100, chunkCount: 3))
+        XCTAssertThrowsError(try LoomAseprite.parse(b.build())) { error in
+            guard let e = error as? LoomAsepriteError else { return XCTFail("unexpected error \(error)") }
+            XCTAssertTrue(e.message.contains("unpack"))
+        }
+    }
+
+    func testSkipsBytesLeftOverInAFrame() throws {
+        let b = AsepriteBuilder()
+        b.header(frames: 2, width: 4, height: 4, depth: 32)
+        var f0 = AsepriteBuilder()
+        f0.chunk(0x2004, layerChunk("a"))
+        f0.chunk(0x2005, rawCel(layer: 0, width: 1, height: 1, pixels: [1, 2, 3, 4]))
+        f0.zeros(7)
+        var f1 = AsepriteBuilder()
+        f1.chunk(0x2005, rawCel(layer: 0, width: 1, height: 1, pixels: [5, 6, 7, 8]))
+        b.bytes.append(contentsOf: b.frame(f0.bytes, duration: 100, chunkCount: 2))
+        b.bytes.append(contentsOf: b.frame(f1.bytes, duration: 150, chunkCount: 1))
+        let doc = try LoomAseprite.parse(b.build())
+        XCTAssertEqual(doc.frames.count, 2)
+        XCTAssertEqual(doc.frames[1].duration, 150)
+        XCTAssertEqual(doc.frames[1].cels[0].pixels, [5, 6, 7, 8])
+    }
+
+    func testParsesAFileSavedByAseprite() throws {
+        let doc = try LoomAseprite.parse(try asepriteFixture("abcd.aseprite"))
+        XCTAssertEqual(doc.width, 32)
+        XCTAssertEqual(doc.height, 32)
+        XCTAssertEqual(doc.depth, 8)
+        XCTAssertEqual(doc.transparentIndex, 0)
+        XCTAssertEqual(doc.layers.map(\.name), ["a", "b", "c", "d"])
+        XCTAssertEqual(doc.frames.count, 1)
+        XCTAssertEqual(doc.frames[0].cels.map(\.kind), [.compressed, .compressed, .compressed, .compressed])
+        XCTAssertEqual(doc.frames[0].cels.map(\.width), [5, 5, 4, 5])
+        XCTAssertEqual(doc.frames[0].cels.map(\.height), [7, 9, 7, 9])
+        XCTAssertEqual(doc.frames[0].cels.map(\.pixels.count), [35, 45, 28, 45])
+        XCTAssertEqual(doc.palette.count, 5)
+        XCTAssertEqual(try doc.compositedFrames().count, 1)
+        let build = try doc.makeSpriteSheet(named: "abcd", columns: 1)
+        XCTAssertEqual(build.art.width, 32)
+        XCTAssertEqual(build.art.height, 32)
+    }
+
+    func testParsesALinkedCelFileSavedByAseprite() throws {
+        let doc = try LoomAseprite.parse(try asepriteFixture("tags3.aseprite"))
+        XCTAssertEqual(doc.frames.count, 12)
+        XCTAssertEqual(doc.layers.map(\.name), ["a", "b", "c"])
+        XCTAssertEqual(doc.tags.map(\.name), ["forward", "reverse", "pingpong"])
+        XCTAssertEqual(doc.tags.map(\.direction), [.forward, .reverse, .pingPong])
+        XCTAssertEqual(doc.frames[1].cels[0].kind, .linked(frame: 0))
+        XCTAssertEqual(doc.frames[8].cels[1].kind, .linked(frame: 7))
+        XCTAssertEqual(try doc.compositedFrames().count, 12)
+        let build = try doc.makeSpriteSheet(named: "tags3", columns: 4)
+        XCTAssertEqual(build.sheet.clips.map(\.name), ["forward", "reverse", "pingpong"])
+    }
+
+    func testCutsAndFlipsEveryByteOfARealFile() throws {
+        let file = try asepriteFixture("abcd.aseprite")
+        for length in 0 ..< file.count {
+            XCTAssertThrowsError(try LoomAseprite.parse(Array(file.prefix(length))))
+        }
+        for index in file.indices {
+            for bit in 0 ..< 8 {
+                var flipped = file
+                flipped[index] ^= UInt8(1 << bit)
+                _ = try? LoomAseprite.parse(flipped)
+            }
+        }
+    }
+
+    private func twoFrameFile(second: [UInt8]) -> [UInt8] {
+        let b = AsepriteBuilder()
+        b.header(frames: 2, width: 4, height: 4, depth: 32)
+        var f0 = AsepriteBuilder()
+        f0.chunk(0x2004, layerChunk("a"))
+        f0.chunk(0x2005, rawCel(layer: 0, width: 1, height: 1, pixels: [1, 2, 3, 4]))
+        var f1 = AsepriteBuilder()
+        f1.chunk(0x2005, second)
+        b.bytes.append(contentsOf: b.frame(f0.bytes, duration: 100, chunkCount: 2))
+        b.bytes.append(contentsOf: b.frame(f1.bytes, duration: 100, chunkCount: 1))
+        return b.build()
+    }
+
+    private func tilemapCelFile() -> [UInt8] {
+        let b = AsepriteBuilder()
+        b.header(frames: 1, width: 8, height: 8, depth: 32)
         var chunks = AsepriteBuilder()
-        chunks.chunk(0x2004, layerBody.bytes)
-        chunks.chunk(0x2005, celBody.bytes)
-
-        var frame = AsepriteBuilder()
-        frame.bytes.append(contentsOf: [0xFA, 0xF1])
-        frame.u16(2) // old chunk count
-        frame.u16(100)
-        frame.zeros(2)
-        frame.u32(0)
-        frame.bytes.append(contentsOf: chunks.bytes)
-        let frameSize = frame.bytes.count + 4
-        var frameHeader = AsepriteBuilder()
-        frameHeader.u32(frameSize)
-        frameHeader.bytes.append(contentsOf: frame.bytes)
-
-        b.bytes.append(contentsOf: frameHeader.bytes)
+        chunks.chunk(0x2004, layerChunk("skin"))
+        chunks.chunk(0x2005, celChunk(type: 3, layer: 0, x: 0, y: 0, body: []))
+        b.bytes.append(contentsOf: b.frame(chunks.bytes, duration: 100, chunkCount: 2))
         return b.build()
     }
 }
 
 func makeStackedAseprite() -> [UInt8] {
-    func layer(_ name: String) -> [UInt8] {
-        let l = AsepriteBuilder()
-        l.u16(1) // visible
-        l.u16(0) // normal
-        l.u16(0) // child
-        l.u16(4) // w
-        l.u16(4) // h
-        l.u16(0) // blend
-        l.u8(255)
-        l.zeros(3)
-        l.string(name)
-        return l.bytes
-    }
     func solid(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8, _ n: Int) -> [UInt8] {
         var out: [UInt8] = []
         out.reserveCapacity(n * 4)
         for _ in 0 ..< n { out.append(r); out.append(g); out.append(b); out.append(a) }
         return out
     }
-    func cel(_ layer: Int, _ x: Int, _ y: Int, _ w: Int, _ h: Int, _ pixels: [UInt8]) -> [UInt8] {
-        let c = AsepriteBuilder()
-        c.u16(layer); c.i16(x); c.i16(y); c.u8(255); c.u16(0); c.i16(0); c.zeros(5)
-        c.u16(w); c.u16(h)
-        c.bytes.append(contentsOf: pixels)
-        return c.bytes
-    }
     let b = AsepriteBuilder()
-    b.u32(0); b.u16(0xA5E0); b.u16(2); b.u16(4); b.u16(4); b.u16(32); b.u32(0)
-    b.u16(0); b.u32(0); b.u32(0); b.u8(0); b.zeros(3); b.u16(0); b.zeros(2)
-    b.zeros(4); b.zeros(4); b.zeros(84)
-
+    b.header(frames: 2, width: 4, height: 4, depth: 32)
     var f0 = AsepriteBuilder()
-    f0.chunk(0x2004, layer("bg"))
-    f0.chunk(0x2004, layer("fg"))
-    f0.chunk(0x2005, cel(0, 0, 0, 4, 4, solid(255, 0, 0, 255, 16)))
-    f0.chunk(0x2005, cel(1, 0, 0, 2, 2, solid(0, 0, 255, 128, 4)))
-    let tag = AsepriteBuilder()
-    tag.u16(1); tag.zeros(8); tag.u16(0); tag.u16(1); tag.u8(0); tag.u16(0); tag.zeros(6)
-    tag.zeros(3); tag.u8(0); tag.string("run")
-    f0.chunk(0x2018, tag.bytes)
-
+    f0.chunk(0x2004, layerChunk("bg"))
+    f0.chunk(0x2004, layerChunk("fg"))
+    f0.chunk(0x2005, rawCel(layer: 0, width: 4, height: 4, pixels: solid(255, 0, 0, 255, 16)))
+    f0.chunk(0x2005, rawCel(layer: 1, width: 2, height: 2, pixels: solid(0, 0, 255, 128, 4)))
+    f0.chunk(0x2018, tagChunk([(name: "run", from: 0, to: 1, direction: 0)]))
     var f1 = AsepriteBuilder()
-    f1.chunk(0x2005, cel(0, 0, 0, 4, 4, solid(0, 255, 0, 255, 16)))
-
-    for (i, frameBody) in [f0, f1].enumerated() {
-        var frame = AsepriteBuilder()
-        frame.bytes.append(contentsOf: [0xFA, 0xF1])
-        frame.u16(i == 0 ? 5 : 1) // chunk count
-        frame.u16(100)
-        frame.zeros(2)
-        frame.u32(0)
-        frame.bytes.append(contentsOf: frameBody.bytes)
-        let frameSize = frame.bytes.count + 4
-        var frameHeader = AsepriteBuilder()
-        frameHeader.u32(frameSize)
-        frameHeader.bytes.append(contentsOf: frame.bytes)
-        b.bytes.append(contentsOf: frameHeader.bytes)
-    }
+    f1.chunk(0x2005, rawCel(layer: 0, width: 4, height: 4, pixels: solid(0, 255, 0, 255, 16)))
+    b.bytes.append(contentsOf: b.frame(f0.bytes, duration: 100, chunkCount: 5))
+    b.bytes.append(contentsOf: b.frame(f1.bytes, duration: 100, chunkCount: 1))
     return b.build()
 }
 
@@ -355,7 +542,7 @@ final class LoomAsepriteCompositorTests: XCTestCase {
             let i = (y * 4 + x) * 4
             return [f[i], f[i + 1], f[i + 2], f[i + 3]]
         }
-        XCTAssertEqual(px(frames[0].pixels, 0, 0), [127, 0, 128, 255]) // 50% blue over red
+        XCTAssertEqual(px(frames[0].pixels, 0, 0), [127, 0, 128, 255])
         XCTAssertEqual(px(frames[0].pixels, 2, 2), [255, 0, 0, 255])
         XCTAssertEqual(px(frames[1].pixels, 0, 0), [0, 255, 0, 255])
     }
@@ -368,7 +555,7 @@ final class LoomAsepriteCompositorTests: XCTestCase {
         XCTAssertEqual(build.sheet.columns, 2)
         XCTAssertEqual(build.art.width, 8)
         XCTAssertEqual(build.art.height, 4)
-        XCTAssertEqual(build.art.palette.count, 4) // transparent + red + blended blue + green
+        XCTAssertEqual(build.art.palette.count, 4)
         XCTAssertEqual(build.art.indices.count, 32)
         let clip = build.sheet.clips.first { $0.name == "run" }
         XCTAssertEqual(clip?.frames, [0, 1])
@@ -377,32 +564,18 @@ final class LoomAsepriteCompositorTests: XCTestCase {
 
     func testRefusesMoreThanSixtyColors() throws {
         let b = AsepriteBuilder()
-        b.u32(0); b.u16(0xA5E0); b.u16(1); b.u16(8); b.u16(8); b.u16(32); b.u32(0)
-        b.u16(0); b.u32(0); b.u32(0); b.u8(0); b.zeros(3); b.u16(0); b.zeros(2)
-        b.zeros(4); b.zeros(4); b.zeros(84)
+        b.header(frames: 1, width: 8, height: 8, depth: 32)
         var f0 = AsepriteBuilder()
-        let layer = AsepriteBuilder()
-        layer.u16(1); layer.u16(0); layer.u16(0); layer.u16(8); layer.u16(8); layer.u16(0); layer.u8(255); layer.zeros(3); layer.string("many")
-        f0.chunk(0x2004, layer.bytes)
-        let cel = AsepriteBuilder()
-        cel.u16(0); cel.i16(0); cel.i16(0); cel.u8(255); cel.u16(0); cel.i16(0); cel.zeros(5)
-        cel.u16(8); cel.u16(8)
+        f0.chunk(0x2004, layerChunk("many"))
+        var pixels: [UInt8] = []
         for i in 0 ..< 64 {
-            cel.u8(i); cel.u8(64 + i); cel.u8(128 + i); cel.u8(255)
+            pixels.append(UInt8(i))
+            pixels.append(UInt8(64 + i))
+            pixels.append(UInt8(128 + i))
+            pixels.append(255)
         }
-        f0.chunk(0x2005, cel.bytes)
-        var frame = AsepriteBuilder()
-        frame.bytes.append(contentsOf: [0xFA, 0xF1])
-        frame.u16(2)
-        frame.u16(100)
-        frame.zeros(2)
-        frame.u32(0)
-        frame.bytes.append(contentsOf: f0.bytes)
-        let frameSize = frame.bytes.count + 4
-        var frameHeader = AsepriteBuilder()
-        frameHeader.u32(frameSize)
-        frameHeader.bytes.append(contentsOf: frame.bytes)
-        b.bytes.append(contentsOf: frameHeader.bytes)
+        f0.chunk(0x2005, rawCel(layer: 0, width: 8, height: 8, pixels: pixels))
+        b.bytes.append(contentsOf: b.frame(f0.bytes, duration: 100, chunkCount: 2))
         let doc = try LoomAseprite.parse(b.build())
         XCTAssertThrowsError(try doc.makeSpriteSheet(named: "tooMany", columns: 1)) { error in
             guard let e = error as? LoomAsepriteError else { return XCTFail("unexpected \(error)") }

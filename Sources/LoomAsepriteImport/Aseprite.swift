@@ -131,6 +131,7 @@ public enum LoomAseprite {
     static let magic = 0xA5E0
     static let frameMagic: UInt16 = 0xF1FA
     static let maxBytes = 1 << 26
+    static let maxUnpacked = 1 << 24
     static let maxSide = 4096
     static let maxFrames = 4096
     static let maxLayers = 256
@@ -140,38 +141,42 @@ public enum LoomAseprite {
 
     public static func parse(_ bytes: [UInt8]) throws -> LoomAsepriteDocument {
         guard bytes.count <= maxBytes else { throw LoomAsepriteError("aseprite file is larger than \(maxBytes >> 20) MB") }
-        var reader = Reader(bytes)
+        var reader = Reader(bytes: bytes, index: 0, limit: bytes.count)
         return try readDocument(&reader, bytes.count)
     }
 
     private struct Reader {
         let bytes: [UInt8]
-        let limit: Int
-        var index: Int = 0
-
-        init(_ bytes: [UInt8]) {
-            self.bytes = bytes
-            self.limit = bytes.count
-        }
+        var index: Int
+        var limit: Int
 
         mutating func read8(_ count: Int) throws -> [UInt8] {
-            guard count >= 0, index <= limit - count else { throw LoomAsepriteError("aseprite file is truncated") }
+            guard count >= 0, limit - index >= count else { throw LoomAsepriteError("aseprite file is truncated") }
             defer { index += count }
             return Array(bytes[index ..< index + count])
         }
-        mutating func uint8() throws -> Int { Int(try read8(1)[0]) }
-        mutating func skip(_ count: Int) throws { _ = try read8(count) }
+        mutating func uint8() throws -> Int {
+            guard index < limit else { throw LoomAsepriteError("aseprite file is truncated") }
+            defer { index += 1 }
+            return Int(bytes[index])
+        }
+        mutating func skip(_ count: Int) throws {
+            guard count >= 0, limit - index >= count else { throw LoomAsepriteError("aseprite file is truncated") }
+            index += count
+        }
         mutating func uint16() throws -> Int {
-            let b = try read8(2)
-            return Int(b[0]) | Int(b[1]) << 8
+            guard limit - index >= 2 else { throw LoomAsepriteError("aseprite file is truncated") }
+            defer { index += 2 }
+            return Int(bytes[index]) | Int(bytes[index + 1]) << 8
         }
         mutating func int16() throws -> Int {
             let value = try uint16()
             return value >= 0x8000 ? value - 0x10000 : value
         }
         mutating func uint32() throws -> Int {
-            let b = try read8(4)
-            return Int(b[0]) | Int(b[1]) << 8 | Int(b[2]) << 16 | Int(b[3]) << 24
+            guard limit - index >= 4 else { throw LoomAsepriteError("aseprite file is truncated") }
+            defer { index += 4 }
+            return Int(bytes[index]) | Int(bytes[index + 1]) << 8 | Int(bytes[index + 2]) << 16 | Int(bytes[index + 3]) << 24
         }
         mutating func int32() throws -> Int32 {
             Int32(bitPattern: UInt32(try uint32()))
@@ -181,6 +186,11 @@ public enum LoomAseprite {
             let bytes = try read8(count)
             guard let text = String(bytes: bytes, encoding: .utf8) else { throw LoomAsepriteError("aseprite string is not UTF-8") }
             return text
+        }
+        func limited(_ end: Int) -> Reader {
+            var copy = self
+            copy.limit = min(limit, end)
+            return copy
         }
     }
 
@@ -197,16 +207,17 @@ public enum LoomAseprite {
         guard depth == 8 || depth == 16 || depth == 32 else { throw LoomAsepriteError("aseprite colour depth is \(depth), not 8, 16 or 32") }
         guard framesCount >= 1, framesCount <= maxFrames else { throw LoomAsepriteError("aseprite has \(framesCount) frames, limit \(maxFrames)") }
         let flags = try r.uint32()
-        _ = try r.uint16() // deprecated speed
+        _ = try r.uint16()
         _ = try r.uint32()
         _ = try r.uint32()
-        let transparentIndex = try r.uint8()
+        let transparentByte = try r.uint8()
+        let transparentIndex = depth == 8 ? transparentByte : nil
         try r.skip(3)
-        _ = try r.uint16() // number of colors, deprecated
-        try r.skip(2)      // pixel width, pixel height
-        try r.skip(4)      // grid position
-        try r.skip(4)      // grid size
-        try r.skip(84)     // reserved
+        _ = try r.uint16()
+        try r.skip(2)
+        try r.skip(4)
+        try r.skip(4)
+        try r.skip(84)
         let layersHaveUUID = flags & 4 != 0
         let bytesPerPixel = depth / 8
 
@@ -215,8 +226,9 @@ public enum LoomAseprite {
         var tags: [LoomAsepriteDocument.Tag] = []
         var slices: [LoomAsepriteDocument.Slice] = []
         var palette: [UInt32] = []
+        var unpackedTotal = 0
 
-        for _ in 0 ..< framesCount {
+        for frameIndex in 0 ..< framesCount {
             let frameBytes = try r.uint32()
             guard frameBytes >= 16 else { throw LoomAsepriteError("aseprite frame has an invalid size") }
             let end = r.index + frameBytes - 4
@@ -231,44 +243,53 @@ public enum LoomAseprite {
             guard chunkCount >= 0, chunkCount <= 1 << 16 else { throw LoomAsepriteError("aseprite frame has too many chunks") }
             var cels: [LoomAsepriteDocument.Cel] = []
             for _ in 0 ..< chunkCount {
-                guard r.index + 6 <= end else { throw LoomAsepriteError("aseprite frame is truncated inside its chunks") }
+                guard end - r.index >= 6 else { throw LoomAsepriteError("aseprite frame is truncated inside its chunks") }
                 let chunkSize = try r.uint32()
                 let chunkType = try r.uint16()
-                guard chunkSize >= 6, r.index + chunkSize - 6 <= end else { throw LoomAsepriteError("aseprite frame has a chunk that overruns it") }
+                guard chunkSize >= 6, chunkSize - 6 <= end - r.index else { throw LoomAsepriteError("aseprite frame has a chunk that overruns it") }
                 let chunkEnd = r.index + chunkSize - 6
+                var chunk = r.limited(chunkEnd)
                 switch chunkType {
-                case 0x2004: try readLayer(&r, chunkEnd, layersHaveUUID, &layers)
-                case 0x2005: try readCel(&r, chunkEnd, layerCount: layers.count, bytesPerPixel: bytesPerPixel, &cels)
-                case 0x2018: try readTags(&r, chunkEnd, &tags)
-                case 0x2019: try readPalette(&r, chunkEnd, &palette)
-                case 0x2022: try readSlices(&r, chunkEnd, &slices)
+                case 0x2004: try readLayer(&chunk, layersHaveUUID, &layers)
+                case 0x2005: try readCel(&chunk, frameIndex, frames, layerCount: layers.count, bytesPerPixel: bytesPerPixel, &cels, &unpackedTotal)
+                case 0x2018: try readTags(&chunk, framesCount, &tags)
+                case 0x2019: try readPalette(&chunk, &palette)
+                case 0x2022: try readSlices(&chunk, &slices)
                 default: break
                 }
                 r.index = chunkEnd
             }
+            r.index = end
             frames.append(LoomAsepriteDocument.Frame(duration: duration, cels: cels))
         }
-        return LoomAsepriteDocument(width: width, height: height, depth: depth, transparentIndex: transparentIndex == 0 ? nil : transparentIndex, frames: frames, layers: layers, tags: tags, slices: slices, palette: palette)
+        return LoomAsepriteDocument(width: width, height: height, depth: depth, transparentIndex: transparentIndex, frames: frames, layers: layers, tags: tags, slices: slices, palette: palette)
     }
 
-    private static func readLayer(_ r: inout Reader, _ end: Int, _ hasUUID: Bool, _ layers: inout [LoomAsepriteDocument.Layer]) throws {
+    private static func readLayer(_ r: inout Reader, _ hasUUID: Bool, _ layers: inout [LoomAsepriteDocument.Layer]) throws {
         guard layers.count < maxLayers else { throw LoomAsepriteError("aseprite has more than \(maxLayers) layers") }
         let flags = try r.uint16()
         let type = try r.uint16()
         let childLevel = try r.uint16()
-        try r.skip(4) // default width, height
+        try r.skip(4)
         let blendMode = try r.uint16()
         let opacity = try r.uint8()
         try r.skip(3)
         let name = try r.string()
-        if type == 2 { try r.skip(4) } // tileset index
+        if type == 2 { try r.skip(4) }
         if hasUUID { try r.skip(16) }
-        guard r.index <= end else { throw LoomAsepriteError("aseprite layer is truncated") }
         guard let kind = LoomAsepriteDocument.Layer.Kind(rawValue: type) else { throw LoomAsepriteError("aseprite has an unknown layer type \(type)") }
         layers.append(LoomAsepriteDocument.Layer(name: name, kind: kind, visible: flags & 1 != 0, opacity: opacity, blendMode: blendMode, childLevel: childLevel))
     }
 
-    private static func readCel(_ r: inout Reader, _ end: Int, layerCount: Int, bytesPerPixel: Int, _ cels: inout [LoomAsepriteDocument.Cel]) throws {
+    private static func readCel(
+        _ r: inout Reader,
+        _ frameIndex: Int,
+        _ frames: [LoomAsepriteDocument.Frame],
+        layerCount: Int,
+        bytesPerPixel: Int,
+        _ cels: inout [LoomAsepriteDocument.Cel],
+        _ unpackedTotal: inout Int
+    ) throws {
         guard cels.count < maxCelsPerFrame else { throw LoomAsepriteError("aseprite frame has more than \(maxCelsPerFrame) cels") }
         let layer = try r.uint16()
         let x = try r.int16()
@@ -286,30 +307,42 @@ public enum LoomAseprite {
             cels.append(LoomAsepriteDocument.Cel(layer: layer, x: x, y: y, opacity: opacity, zIndex: zIndex, kind: .raw, width: w, height: h, pixels: pixels))
         case 1:
             let linked = try r.uint16()
+            guard linked < frameIndex else {
+                throw LoomAsepriteError("aseprite cel links to frame \(linked), which is not earlier than its own frame \(frameIndex)")
+            }
+            guard let source = frames[linked].cels.first(where: { $0.layer == layer }), !source.pixels.isEmpty else {
+                throw LoomAsepriteError("aseprite cel links to frame \(linked), which has no cel with pixels on layer \(layer)")
+            }
             cels.append(LoomAsepriteDocument.Cel(layer: layer, x: x, y: y, opacity: opacity, zIndex: zIndex, kind: .linked(frame: linked), width: 0, height: 0, pixels: []))
         case 2:
             let w = try r.uint16(), h = try r.uint16()
             try validateCelSize(w, h)
-            let len = try r.uint32()
-            guard len >= 1, len <= 1 << 24 else { throw LoomAsepriteError("aseprite compressed cel has an invalid length") }
-            let compressed = try r.read8(len)
-            guard let inflated = LoomInflater.zlib(compressed, expected: w * h * bytesPerPixel) else {
-                throw LoomAsepriteError("aseprite compressed cel does not inflate to \(w) by \(h) pixels")
+            let unpacked = w * h * bytesPerPixel
+            guard unpacked <= maxUnpacked - unpackedTotal else {
+                throw LoomAsepriteError("aseprite cels unpack to more than \(maxUnpacked >> 20) MB in total")
             }
-            cels.append(LoomAsepriteDocument.Cel(layer: layer, x: x, y: y, opacity: opacity, zIndex: zIndex, kind: .compressed, width: w, height: h, pixels: inflated))
+            let compressed = try r.read8(r.limit - r.index)
+            var pixels: [UInt8] = []
+            if unpacked > 0 {
+                guard let inflated = LoomInflater.zlib(compressed, expected: unpacked) else {
+                    throw LoomAsepriteError("aseprite compressed cel does not inflate to \(w) by \(h) pixels")
+                }
+                pixels = inflated
+            }
+            unpackedTotal += unpacked
+            cels.append(LoomAsepriteDocument.Cel(layer: layer, x: x, y: y, opacity: opacity, zIndex: zIndex, kind: .compressed, width: w, height: h, pixels: pixels))
         case 3:
             throw LoomAsepriteError("aseprite tilemap cels are not supported")
         default:
             throw LoomAsepriteError("aseprite has an unknown cel type \(type)")
         }
-        guard r.index <= end else { throw LoomAsepriteError("aseprite cel is truncated") }
     }
 
     private static func validateCelSize(_ w: Int, _ h: Int) throws {
         guard w >= 0, h >= 0, w <= maxSide, h <= maxSide else { throw LoomAsepriteError("aseprite cel size \(w) by \(h) is outside the limits") }
     }
 
-    private static func readTags(_ r: inout Reader, _ end: Int, _ tags: inout [LoomAsepriteDocument.Tag]) throws {
+    private static func readTags(_ r: inout Reader, _ frameCount: Int, _ tags: inout [LoomAsepriteDocument.Tag]) throws {
         let count = try r.uint16()
         try r.skip(8)
         guard count <= maxTags else { throw LoomAsepriteError("aseprite has more than \(maxTags) tags") }
@@ -319,23 +352,25 @@ public enum LoomAseprite {
             let directionRaw = try r.uint8()
             let repeatCount = try r.uint16()
             try r.skip(6)
-            try r.skip(3) // deprecated tag colour
-            try r.skip(1) // extra
+            try r.skip(3)
+            try r.skip(1)
             let name = try r.string()
             guard to >= from else { throw LoomAsepriteError("aseprite tag \(name) runs backwards") }
+            guard to < frameCount else {
+                throw LoomAsepriteError("aseprite tag \(name) ends at frame \(to), but the file has \(frameCount) frames")
+            }
             guard let direction = LoomAsepriteDocument.TagDirection(rawValue: directionRaw) else { throw LoomAsepriteError("aseprite tag \(name) has an unknown direction") }
             tags.append(LoomAsepriteDocument.Tag(name: name, from: from, to: to, direction: direction, repeatCount: repeatCount))
         }
-        guard r.index <= end else { throw LoomAsepriteError("aseprite tags overrun their chunk") }
     }
 
-    private static func readPalette(_ r: inout Reader, _ end: Int, _ palette: inout [UInt32]) throws {
-        _ = try r.uint32() // total size
+    private static func readPalette(_ r: inout Reader, _ palette: inout [UInt32]) throws {
+        _ = try r.uint32()
         let first = try r.uint32()
         let last = try r.uint32()
         try r.skip(8)
         let count = last - first + 1
-        guard count >= 1, count <= 4096, r.index <= end else { throw LoomAsepriteError("aseprite palette chunk is malformed") }
+        guard count >= 1, count <= 4096 else { throw LoomAsepriteError("aseprite palette chunk is malformed") }
         if palette.count < last + 1 {
             palette.append(contentsOf: repeatElement(0, count: last + 1 - palette.count))
         }
@@ -345,22 +380,21 @@ public enum LoomAseprite {
             palette[i] = rgba
             if flags & 1 != 0 { _ = try r.string() }
         }
-        guard r.index <= end else { throw LoomAsepriteError("aseprite palette overruns its chunk") }
     }
 
-    private static func readSlices(_ r: inout Reader, _ end: Int, _ slices: inout [LoomAsepriteDocument.Slice]) throws {
+    private static func readSlices(_ r: inout Reader, _ slices: inout [LoomAsepriteDocument.Slice]) throws {
         let count = try r.uint32()
         let flags = try r.uint32()
-        try r.skip(4) // reserved
+        try r.skip(4)
         let name = try r.string()
         guard count <= maxSlices else { throw LoomAsepriteError("aseprite has more than \(maxSlices) slices") }
         for _ in 0 ..< count {
             let frame = try r.uint32()
             let x = try r.int32(), y = try r.int32()
-            let w = Int32(try r.uint32()), h = Int32(try r.uint32())
+            let w = try exactInt32(&r), h = try exactInt32(&r)
             var ninePatch: LoomAsepriteDocument.Slice.NinePatch?
             if flags & 1 != 0 {
-                ninePatch = LoomAsepriteDocument.Slice.NinePatch(x: try r.int32(), y: try r.int32(), width: Int32(try r.uint32()), height: Int32(try r.uint32()))
+                ninePatch = LoomAsepriteDocument.Slice.NinePatch(x: try r.int32(), y: try r.int32(), width: try exactInt32(&r), height: try exactInt32(&r))
             }
             var pivot: LoomAsepriteDocument.Slice.Pivot?
             if flags & 2 != 0 {
@@ -368,6 +402,10 @@ public enum LoomAseprite {
             }
             slices.append(LoomAsepriteDocument.Slice(name: name, frame: frame, x: x, y: y, width: w, height: h, ninePatch: ninePatch, pivot: pivot))
         }
-        guard r.index <= end else { throw LoomAsepriteError("aseprite slices overrun their chunk") }
+    }
+
+    private static func exactInt32(_ r: inout Reader) throws -> Int32 {
+        guard let value = Int32(exactly: try r.uint32()) else { throw LoomAsepriteError("aseprite slice value is out of range") }
+        return value
     }
 }
