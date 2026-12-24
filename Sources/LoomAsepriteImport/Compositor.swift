@@ -35,11 +35,12 @@ extension LoomAsepriteDocument {
             }
             for cel in ordered {
                 guard shown[cel.layer], let source = resolvedCel(cel, chain: 0) else { continue }
-                guard layers[cel.layer].blendMode == 0 else {
-                    throw LoomAsepriteError("aseprite layer \(layers[cel.layer].name) has a blend mode other than Normal, merge it down first")
+                let layer = layers[cel.layer]
+                guard let mode = LoomAsepriteBlendMode(rawValue: layer.blendMode) else {
+                    throw LoomAsepriteError("aseprite layer \(layer.name) has blend mode \(layer.blendMode), which this reader doesn't know")
                 }
                 guard let rgba = try decodeRGBA(source) else { continue }
-                blend(rgba: rgba, cel: cel, width: source.width, height: source.height, into: &canvas, canvasWidth: canvasW, canvasHeight: canvasH)
+                blend(rgba: rgba, cel: cel, width: source.width, height: source.height, mode: mode, into: &canvas, canvasWidth: canvasW, canvasHeight: canvasH)
             }
             frames.append(LoomAsepriteCompositedFrame(duration: frame.duration, width: canvasW, height: canvasH, pixels: canvas))
         }
@@ -95,7 +96,7 @@ extension LoomAsepriteDocument {
         return out
     }
 
-    private func blend(rgba: [UInt8], cel: LoomAsepriteDocument.Cel, width: Int, height: Int, into canvas: inout [UInt8], canvasWidth: Int, canvasHeight: Int) {
+    private func blend(rgba: [UInt8], cel: LoomAsepriteDocument.Cel, width: Int, height: Int, mode: LoomAsepriteBlendMode, into canvas: inout [UInt8], canvasWidth: Int, canvasHeight: Int) {
         let opacity = Float(cel.opacity) / 255.0 * Float(layers[cel.layer].opacity) / 255.0
         let celWidth = width, celHeight = height
         for j in 0 ..< celHeight {
@@ -112,13 +113,22 @@ extension LoomAsepriteDocument {
                 let dstAlpha = Float(canvas[di + 3]) / 255.0
                 let outAlpha = srcAlpha + dstAlpha * (1 - srcAlpha)
                 guard outAlpha > 0 else { continue }
-                for c in 0 ..< 3 {
-                    let s = Float(rgba[si + c]), d = Float(canvas[di + c])
-                    canvas[di + c] = UInt8((s * srcAlpha + d * dstAlpha * (1 - srcAlpha)) / outAlpha + 0.5)
-                }
+                let source = LoomAsepriteColor(r: Float(rgba[si]) / 255.0, g: Float(rgba[si + 1]) / 255.0, b: Float(rgba[si + 2]) / 255.0)
+                let backdrop = LoomAsepriteColor(r: Float(canvas[di]) / 255.0, g: Float(canvas[di + 1]) / 255.0, b: Float(canvas[di + 2]) / 255.0)
+                let blended = mode.mix(backdrop: backdrop, source: source)
+                let sourceShare = srcAlpha * (1 - dstAlpha) / outAlpha
+                let blendShare = srcAlpha * dstAlpha / outAlpha
+                let backdropShare = dstAlpha * (1 - srcAlpha) / outAlpha
+                canvas[di] = byte(source.r * sourceShare + blended.r * blendShare + backdrop.r * backdropShare)
+                canvas[di + 1] = byte(source.g * sourceShare + blended.g * blendShare + backdrop.g * backdropShare)
+                canvas[di + 2] = byte(source.b * sourceShare + blended.b * blendShare + backdrop.b * backdropShare)
                 canvas[di + 3] = UInt8(outAlpha * 255.0 + 0.5)
             }
         }
+    }
+
+    private func byte(_ value: Float) -> UInt8 {
+        UInt8(min(1, max(0, value)) * 255.0 + 0.5)
     }
 }
 
