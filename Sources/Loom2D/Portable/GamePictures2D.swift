@@ -119,7 +119,8 @@ public struct LoomTilemapPicture {
                     let tiles = map.tilesets[k], source = tiles.sourceRect(local: local)
                     guard P2Atlas.contains(source, width: atlas.width, height: atlas.height) else { continue }
                     sheet.draw(atlas, LoomPixelRect(x: source.x, y: source.y, width: source.width, height: source.height),
-                               x: (x - left) * map.tileWidth, y: (y - top + 1) * map.tileHeight - tiles.tileHeight, flips: gid, opacity: layer.opacity)
+                               x: (x - left) * map.tileWidth, y: (y - top + 1) * map.tileHeight - tiles.tileHeight, flips: gid, opacity: layer.opacity,
+                               tint: layer.tint ?? 0xFFFF_FFFF)
                 }
             }
         }
@@ -165,14 +166,15 @@ struct P2TileSheet {
         bytes = [UInt8](repeating: 0, count: width * height * 4)
     }
 
-    mutating func draw(_ atlas: LoomGamePixels, _ part: LoomPixelRect, x: Int, y: Int, flips: UInt32, opacity: Float) {
+    mutating func draw(_ atlas: LoomGamePixels, _ part: LoomPixelRect, x: Int, y: Int, flips: UInt32, opacity: Float, tint: UInt32 = 0xFFFF_FFFF) {
         let turned = flips & LoomTilemap.flipDiagonal != 0, mirrored = flips & LoomTilemap.flipHorizontal != 0, upsideDown = flips & LoomTilemap.flipVertical != 0
         let tileWidth = turned ? part.height : part.width, tileHeight = turned ? part.width : part.height
         let left = x + (part.width - tileWidth) / 2, top = y + (part.height - tileHeight) / 2
-        let alpha = Int((min(1, max(0, opacity)) * 255).rounded()), columns = across.pixels(left, tileWidth)
+        let tintRed = Int(tint >> 24 & 0xFF), tintGreen = Int(tint >> 16 & 0xFF), tintBlue = Int(tint >> 8 & 0xFF)
+        let alpha = Int((min(1, max(0, opacity)) * Float(tint & 0xFF)).rounded()), columns = across.pixels(left, tileWidth)
         guard alpha > 0 else { return }
         let pixels = atlas.bytes, start = mirrored ? tileWidth - 1 : 0, step = (turned ? atlas.width : 1) * (mirrored ? -4 : 4)
-        let isCopied = isTexelWide && !turned && !mirrored && alpha == 255
+        let isCopied = isTexelWide && !turned && !mirrored && alpha == 255 && tint == 0xFFFF_FFFF
         for row in down.pixels(top, tileHeight) {
             let line = down.texels[row] - top, v = upsideDown ? tileHeight - 1 - line : line
             let first = ((part.y + (turned ? start : v)) * atlas.width + part.x + (turned ? v : start)) * 4
@@ -189,19 +191,25 @@ struct P2TileSheet {
                 let from = first + (across.texels[column] - left) * step, to = (row * width + column) * 4
                 let below = 255 * 255 - Int(pixels[from + 3]) * alpha
                 if below == 0 {
-                    let red = pixels[from], green = pixels[from + 1], blue = pixels[from + 2]
+                    bytes[to] = UInt8(Self.tinted(pixels[from], tintRed))
+                    bytes[to + 1] = UInt8(Self.tinted(pixels[from + 1], tintGreen))
+                    bytes[to + 2] = UInt8(Self.tinted(pixels[from + 2], tintBlue))
                     bytes[to + 3] = pixels[from + 3]
-                    bytes[to] = red
-                    bytes[to + 1] = green
-                    bytes[to + 2] = blue
                 } else if below < 255 * 255 {
-                    for channel in 0..<4 {
-                        bytes[to + channel] = UInt8(min(255, (Int(pixels[from + channel]) * alpha * 255 + Int(bytes[to + channel]) * below + 32_512) / 65_025))
+                    for channel in 0..<3 {
+                        let factor = channel == 0 ? tintRed : channel == 1 ? tintGreen : tintBlue
+                        let value = Self.tinted(pixels[from + channel], factor)
+                        bytes[to + channel] = UInt8(min(255, (value * alpha * 255 + Int(bytes[to + channel]) * below + 32_512) / 65_025))
                     }
+                    bytes[to + 3] = UInt8(min(255, (Int(pixels[from + 3]) * alpha * 255 + Int(bytes[to + 3]) * below + 32_512) / 65_025))
                 } else { continue }
                 isEmpty = false
             }
         }
+    }
+
+    private static func tinted(_ value: UInt8, _ factor: Int) -> Int {
+        factor == 255 ? Int(value) : (Int(value) * factor + 127) / 255
     }
 }
 

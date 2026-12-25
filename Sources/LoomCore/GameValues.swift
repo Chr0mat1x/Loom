@@ -67,6 +67,7 @@ public enum LoomGameValues {
                 ("name", .string(l.name)), ("w", .int(l.width)), ("h", .int(l.height)), ("gids", .string(map.encodedGids(layer: i))),
                 ("visible", .bool(l.visible)), ("opacity", .double(Double(l.opacity))), ("collides", .bool(l.collides)),
                 ("ox", .double(Double(l.offset.x))), ("oy", .double(Double(l.offset.y))), ("px", .double(Double(l.parallax.x))), ("py", .double(Double(l.parallax.y))),
+                ("tint", .int(Int(l.tint ?? 0xFFFF_FFFF))),
             ]))
         }
         let objects: [Value] = map.objects.map { o in
@@ -123,9 +124,11 @@ public enum LoomGameValues {
             let lw = int(l["w"], w, 0...LoomTilemap.maxSide), lh = int(l["h"], h, 0...LoomTilemap.maxSide)
             cells += lw * lh
             guard lw > 0, lh > 0, cells <= LoomTilemap.maxCells, let gids = LoomGIDPayload.decode(l["gids"]?.asString ?? "", count: lw * lh) else { return nil }
+            let rawTint = int(l["tint"], 0xFFFF_FFFF, 0...0xFFFF_FFFF)
             layers.append(LoomTileLayer(name: string(l["name"]), width: lw, height: lh, gids: gids, visible: l["visible"]?.isTruthy ?? true,
                                         opacity: max(0, min(1, float(l["opacity"], 1))), collides: l["collides"]?.isTruthy ?? true,
-                                        offset: SIMD2(float(l["ox"]), float(l["oy"])), parallax: SIMD2(float(l["px"], 1), float(l["py"], 1))))
+                                        offset: SIMD2(float(l["ox"]), float(l["oy"])), parallax: SIMD2(float(l["px"], 1), float(l["py"], 1)),
+                                        tint: rawTint == 0xFFFF_FFFF ? nil : UInt32(rawTint)))
         }
         let objects: [LoomMapObject] = (r["objects"]?.asList ?? []).prefix(LoomTilemap.maxObjects).compactMap { item in
             guard case let .record(o) = item else { return nil }

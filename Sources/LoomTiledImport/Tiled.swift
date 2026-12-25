@@ -124,6 +124,7 @@ struct LoomTiledParser {
             }
             let properties = try Self.properties(layer)
             let collides = try Self.boolValue(properties["collides"], "collides") ?? inheritedCollides
+            let tint = try Self.layerTint(layer, type: type)
             switch type {
             case "tilelayer":
                 if layer["chunks"] != nil { throw LoomTilemapError("infinite maps are not supported; disable Infinite in the map properties") }
@@ -134,7 +135,7 @@ struct LoomTiledParser {
                 guard totalCells + cells <= LoomTilemap.maxCells else { throw LoomTilemapError("tile layers have more than \(LoomTilemap.maxCells) cells in total") }
                 totalCells += cells
                 let gids = try Self.gids(layer, count: cells, lists: cellLists)
-                layers.append(LoomTileLayer(name: fullName, width: layerWidth, height: layerHeight, gids: gids, visible: layerVisible, opacity: layerOpacity, collides: collides ?? false, offset: layerOffset, parallax: layerParallax))
+                layers.append(LoomTileLayer(name: fullName, width: layerWidth, height: layerHeight, gids: gids, visible: layerVisible, opacity: layerOpacity, collides: collides ?? false, offset: layerOffset, parallax: layerParallax, tint: tint))
                 explicitCollides.append(collides != nil)
             case "group":
                 let children = try Self.array(layer, "layers") ?? []
@@ -215,6 +216,18 @@ struct LoomTiledParser {
         }
         objectAnchors[firstGid] = try Self.objectAnchor(object)
         return LoomTileset(firstGid: UInt32(firstGid), image: image, imageWidth: imageWidth, imageHeight: imageHeight, tileWidth: width, tileHeight: height, columns: columns, tileCount: tileCount, margin: margin, spacing: spacing, tiles: tiles)
+    }
+
+    /// Tiled writes `tintcolor` as `#aarrggbb`; a layer keeps it as `0xrrggbbaa`, the order Loom colours use.
+    static func layerTint(_ layer: Object, type: String) throws -> UInt32? {
+        guard let raw = try string(layer, "tintcolor"), !raw.isEmpty else { return nil }
+        guard type == "tilelayer" else { throw LoomTilemapError("tintcolor of a \(type) layer is not supported yet") }
+        let hex = Array(raw.dropFirst())
+        guard raw.hasPrefix("#"), hex.count == 6 || hex.count == 8,
+              hex.allSatisfy({ $0.isHexDigit }), let value = UInt32(String(hex), radix: 16) else {
+            throw LoomTilemapError("tintcolor must be #rrggbb or #aarrggbb")
+        }
+        return hex.count == 6 ? value << 8 | 0xFF : value << 8 | value >> 24
     }
 
     static func tileInfo(_ tile: Object, tileWidth: Int, tileHeight: Int) throws -> LoomTileInfo? {

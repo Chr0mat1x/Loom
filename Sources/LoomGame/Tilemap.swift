@@ -80,8 +80,9 @@ public struct LoomTileLayer: Equatable {
     public var collides: Bool
     public var offset: SIMD2<Float>
     public var parallax: SIMD2<Float>
+    public var tint: UInt32?
 
-    public init(name: String, width: Int, height: Int, gids: [UInt32], visible: Bool = true, opacity: Float = 1, collides: Bool = true, offset: SIMD2<Float> = .zero, parallax: SIMD2<Float> = SIMD2(1, 1)) {
+    public init(name: String, width: Int, height: Int, gids: [UInt32], visible: Bool = true, opacity: Float = 1, collides: Bool = true, offset: SIMD2<Float> = .zero, parallax: SIMD2<Float> = SIMD2(1, 1), tint: UInt32? = nil) {
         self.name = name
         self.width = width
         self.height = height
@@ -91,6 +92,7 @@ public struct LoomTileLayer: Equatable {
         self.collides = collides
         self.offset = offset
         self.parallax = parallax
+        self.tint = tint
     }
 
     public func gid(_ x: Int, _ y: Int) -> UInt32 {
