@@ -6,14 +6,6 @@ import LoomCore
     @objc(behaviorWithType:) func makeEmitterBehavior(_ type: NSString) -> NSObject?
 }
 
-public extension CAEmitterCell {
-    func setColorsOverLife(_ colors: [CGColor]) {
-        guard let behavior = SpoilerDust.behavior("colorOverLife") else { return }
-        behavior.setValue(colors, forKey: "colors")
-        setValue([behavior], forKey: "emitterBehaviors")
-    }
-}
-
 public enum SpoilerDust {
     package static let hideDuration: Double = 0.2
     package static let revealDuration: Double = 0.2
