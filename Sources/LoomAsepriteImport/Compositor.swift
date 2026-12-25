@@ -321,13 +321,22 @@ extension LoomAsepriteDocument {
                 name = "\(name)\(counter)"
             }
             used.insert(name)
-            clips.append(LoomSpriteClip(name: name, frames: sequence, fps: Self.fps(durations[tag.from ... tag.to]), loop: tag.repeatCount == 0))
+            clips.append(LoomSpriteClip(name: name, frames: sequence, fps: Self.fps(durations[tag.from ... tag.to]), holds: Self.holds(sequence, durations), loop: tag.repeatCount == 0))
         }
         if clips.isEmpty {
             let played = durations.prefix(LoomSpriteSheet.maxFramesPerClip)
-            clips = [LoomSpriteClip(name: "default", frames: played.indices.map(Int32.init), fps: played.count > 1 ? Self.fps(played) : 0)]
+            let sequence = played.indices.map(Int32.init)
+            clips = [LoomSpriteClip(name: "default", frames: sequence, fps: played.count > 1 ? Self.fps(played) : 0, holds: Self.holds(sequence, Array(played)))]
         }
         return clips
+    }
+
+    private static func holds(_ frames: [Int32], _ durations: [Int]) -> [Double] {
+        let seconds = frames.map { frame -> Double in
+            let index = Int(frame)
+            return Double(max(1, durations.indices.contains(index) ? durations[index] : 100)) / 1000
+        }
+        return seconds.count > 1 && seconds.contains { $0 != seconds[0] } ? seconds : []
     }
 
     private static func fps(_ durations: ArraySlice<Int>) -> Float {

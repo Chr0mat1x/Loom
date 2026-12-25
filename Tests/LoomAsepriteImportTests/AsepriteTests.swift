@@ -562,6 +562,38 @@ final class LoomAsepriteCompositorTests: XCTestCase {
         XCTAssertEqual(build.sheet.clips.count, 1)
     }
 
+    func testClipsCarryTheDurationOfEveryFrame() throws {
+        func held(tags: (Int, [UInt8])?) throws -> LoomSpriteSheet {
+            let b = AsepriteBuilder()
+            b.header(frames: 2, width: 2, height: 2, depth: 32)
+            let first = AsepriteBuilder()
+            first.chunk(0x2004, layerChunk("a"))
+            first.chunk(0x2005, rawCel(layer: 0, width: 2, height: 2, pixels: Array(repeating: [UInt8(255), 0, 0, 255], count: 4).flatMap { $0 }))
+            if let tags { first.chunk(tags.0, tags.1) }
+            let second = AsepriteBuilder()
+            second.chunk(0x2005, rawCel(layer: 0, width: 2, height: 2, pixels: Array(repeating: [UInt8(0), 255, 0, 255], count: 4).flatMap { $0 }))
+            b.bytes += b.frame(first.bytes, duration: 100, chunkCount: tags == nil ? 2 : 3)
+            b.bytes += b.frame(second.bytes, duration: 250, chunkCount: 1)
+            return try LoomAseprite.parse(b.build()).makeSpriteSheet(named: "hero", columns: 2).sheet
+        }
+        let run = try XCTUnwrap(try held(tags: (0x2018, tagChunk([(name: "run", from: 0, to: 1, direction: 0)]))).clips.first)
+        XCTAssertEqual(run.name, "run")
+        XCTAssertEqual(run.frames, [0, 1])
+        XCTAssertEqual(run.holds, [0.1, 0.25])
+        XCTAssertEqual(run.fps, 1000.0 / 175.0, accuracy: 0.001)
+        XCTAssertTrue(run.loop)
+
+        let twice = try XCTUnwrap(try held(tags: (0x2018, tagChunk([(name: "twice", from: 0, to: 1, direction: 0)], repeats: 2))).clips.first)
+        XCTAssertEqual(twice.frames, [0, 1, 0, 1])
+        XCTAssertEqual(twice.holds, [0.1, 0.25, 0.1, 0.25])
+        XCTAssertFalse(twice.loop)
+
+        let plain = try XCTUnwrap(try held(tags: nil).clips.first)
+        XCTAssertEqual(plain.name, "default")
+        XCTAssertEqual(plain.frames, [0, 1])
+        XCTAssertEqual(plain.holds, [0.1, 0.25])
+    }
+
     func testRefusesFramesThatCompositeBeyondTheLimit() throws {
         let b = AsepriteBuilder()
         b.header(frames: 5, width: 4096, height: 4096, depth: 8)
