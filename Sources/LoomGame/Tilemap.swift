@@ -115,8 +115,11 @@ public struct LoomMapObject: Equatable {
     public var id: Int, name: String, type: String
     public var x: Float, y: Float, width: Float, height: Float
     public var properties: [String: String]
+    public var points: [SIMD2<Float>]
+    public var closed: Bool
+    public var rotation: Float
 
-    public init(id: Int = 0, name: String = "", type: String = "", x: Float = 0, y: Float = 0, width: Float = 0, height: Float = 0, properties: [String: String] = [:]) {
+    public init(id: Int = 0, name: String = "", type: String = "", x: Float = 0, y: Float = 0, width: Float = 0, height: Float = 0, properties: [String: String] = [:], points: [SIMD2<Float>] = [], closed: Bool = true, rotation: Float = 0) {
         self.id = id
         self.name = name
         self.type = type
@@ -125,6 +128,9 @@ public struct LoomMapObject: Equatable {
         self.width = width
         self.height = height
         self.properties = properties
+        self.points = points
+        self.closed = closed
+        self.rotation = rotation
     }
 }
 

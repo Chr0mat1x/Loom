@@ -74,6 +74,8 @@ public enum LoomGameValues {
                 ("id", .int(o.id)), ("name", .string(o.name)), ("type", .string(o.type)),
                 ("x", .double(Double(o.x))), ("y", .double(Double(o.y))), ("w", .double(Double(o.width))), ("h", .double(Double(o.height))),
                 ("props", .record(LoomRecord(o.properties.mapValues { .string($0) }))),
+                ("pts", .list(o.points.flatMap { [.double(Double($0.x)), .double(Double($0.y))] })),
+                ("closed", .bool(o.closed)), ("rot", .double(Double(o.rotation))),
             ]))
         }
         return .record(LoomRecord(pairs: [
@@ -133,8 +135,14 @@ public enum LoomGameValues {
             if case let .record(p)? = o["props"] {
                 for k in p.keys.prefix(64) { props[String(k.prefix(256))] = string(p[k]) }
             }
+            let flat = Array((o["pts"]?.asList ?? []).prefix(512))
+            var points: [SIMD2<Float>] = []
+            for index in stride(from: 0, to: flat.count - 1, by: 2) where points.count < 256 {
+                points.append(SIMD2(float(flat[index]), float(flat[index + 1])))
+            }
             return LoomMapObject(id: int(o["id"]), name: string(o["name"]), type: string(o["type"]),
-                                 x: float(o["x"]), y: float(o["y"]), width: float(o["w"]), height: float(o["h"]), properties: props)
+                                 x: float(o["x"]), y: float(o["y"]), width: float(o["w"]), height: float(o["h"]), properties: props,
+                                 points: points, closed: o["closed"]?.isTruthy ?? true, rotation: float(o["rot"]))
         }
         return (LoomTilemap(width: w, height: h, tileWidth: tw, tileHeight: th, tilesets: tilesets, layers: layers, objects: objects), pixelArt)
     }
@@ -146,6 +154,9 @@ public enum LoomGameValues {
                 ("x", .double(Double(o.x))), ("y", .double(Double(o.y))), ("w", .double(Double(o.width))), ("h", .double(Double(o.height))),
             ]
             pairs.append(("props", .record(LoomRecord(o.properties.mapValues { .string($0) }))))
+            pairs.append(("points", .list(o.points.map { .list([.double(Double($0.x)), .double(Double($0.y))]) })))
+            pairs.append(("closed", .bool(o.closed)))
+            pairs.append(("rotation", .double(Double(o.rotation))))
             return .record(LoomRecord(pairs: pairs))
         })
     }

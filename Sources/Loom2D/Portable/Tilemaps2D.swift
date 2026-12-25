@@ -188,6 +188,8 @@ extension LoomPhysicsSimulation {
                     ("x", .double(Double(t.origin.x + CGFloat(o.x) * s))), ("y", .double(Double(t.origin.y + CGFloat(o.y) * s))),
                     ("w", .double(Double(CGFloat(o.width) * s))), ("h", .double(Double(CGFloat(o.height) * s))),
                     ("props", .record(LoomRecord(o.properties.mapValues { .string($0) }))),
+                    ("points", .list(o.points.map { .list([.double(Double(t.origin.x + CGFloat($0.x) * s)), .double(Double(t.origin.y + CGFloat($0.y) * s))]) })),
+                    ("closed", .bool(o.closed)), ("rotation", .double(Double(o.rotation))),
                 ])))
             }
         }

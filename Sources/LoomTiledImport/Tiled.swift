@@ -390,7 +390,22 @@ struct LoomTiledParser {
         for (key, value) in try Self.properties(object) {
             if let text = propertyText(value) { properties[key] = text }
         }
-        return LoomMapObject(id: id, name: name, type: type, x: x, y: y, width: width, height: height, properties: properties)
+        let closed = object["polyline"] == nil
+        var points: [SIMD2<Float>] = []
+        if let raw = object["polygon"] ?? object["polyline"] {
+            let kind = closed ? "polygon" : "polyline"
+            guard let list = raw as? [Any] else { throw LoomTilemapError("object \(kind) must be an array") }
+            guard list.count <= LoomTiled.maxShapePoints else { throw LoomTilemapError("object \(kind) has more than \(LoomTiled.maxShapePoints) points") }
+            guard list.count >= (closed ? 3 : 2) else { throw LoomTilemapError("object \(kind) needs at least \(closed ? 3 : 2) points") }
+            points.reserveCapacity(list.count)
+            for entry in list {
+                guard let point = entry as? Object else { throw LoomTilemapError("\(kind) point must be an object") }
+                points.append(SIMD2(try float(point, "x") ?? 0, try float(point, "y") ?? 0))
+            }
+        }
+        let rotation = try float(object, "rotation") ?? 0
+        return LoomMapObject(id: id, name: name, type: type, x: x, y: y, width: width, height: height, properties: properties,
+                             points: points, closed: closed, rotation: rotation)
     }
 
     static func propertyText(_ value: Any) -> String? {
