@@ -376,18 +376,6 @@ struct LoomShaderInputs {
     }
 };
 
-struct LoomInstanceData {
-    float2 center;
-    float2 size;
-    float scale;
-    float rotation;
-    float opacity;
-    float cell;
-    float4 cellRect;
-    float4 args;
-    float4 cellBox;
-};
-
 struct LoomInstanceVertex {
     float4 position [[position]];
     float2 uv;

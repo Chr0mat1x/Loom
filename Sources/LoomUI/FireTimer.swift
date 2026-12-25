@@ -525,10 +525,6 @@ final class FireTimerPainter {
         source = nil
     }
 
-    func tickNow() {
-        FireTimerPainter.queue.sync { self.tick() }
-    }
-
     private func tick() {
         lock.lock()
         guard let plan, let clock, let current = state.fire() else {
