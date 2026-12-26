@@ -53,9 +53,6 @@ public struct LoomBarButtonSpec: Equatable {
         return specs
     }
 
-    public static func sameButtons(_ a: [LoomBarButtonSpec], _ b: [LoomBarButtonSpec]) -> Bool {
-        a.count == b.count && zip(a, b).allSatisfy { $0.id == $1.id && $0.kind.isText == $1.kind.isText && $0.menu == $1.menu }
-    }
 }
 
 public struct LoomSectionsSpec: Equatable {
@@ -81,17 +78,6 @@ public struct LoomSectionsSpec: Equatable {
             label: record["label"]?.asString,
             ids: record["ids"]?.asList.map { $0.map { $0.text } }
         )
-    }
-
-    public static func reselect(previous: [String], selected: Int, in ids: [String]) -> Int {
-        guard !ids.isEmpty else { return 0 }
-        guard previous.indices.contains(selected) else { return min(max(0, selected), ids.count - 1) }
-        for index in stride(from: selected, through: 0, by: -1) {
-            if let found = ids.firstIndex(of: previous[index]) {
-                return found
-            }
-        }
-        return ids.count - 1
     }
 
     public static func selecting(_ index: Int, in value: Value?) -> Value {

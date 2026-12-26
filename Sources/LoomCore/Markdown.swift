@@ -334,12 +334,6 @@ public final class LoomMarkdownTemplate {
         return .list(runs)
     }
 
-    public func substituted(_ text: String) -> String {
-        let result = NSMutableString(string: text)
-        substitute(in: result, limit: 400_000) { result.replaceExactly(in: $0, with: $1) }
-        return result as String
-    }
-
     private func substitute(in text: NSString, limit: Int, replace: (NSRange, String) -> Void) {
         for (marker, value) in values {
             var end = text.length

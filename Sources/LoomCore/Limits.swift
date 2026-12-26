@@ -65,26 +65,6 @@ public enum LoomRuntimeLimits {
         consumed(value) <= valueNodes
     }
 
-    public static func fitsValueBudget(_ values: [Value], maximum: Int = 512 * 1024) -> Bool {
-        var bytes = maximum
-        func fits(_ value: Value, depth: Int) -> Bool {
-            bytes -= 32
-            guard bytes >= 0, depth <= 16 else { return false }
-            switch value {
-            case let .list(items): return items.allSatisfy { fits($0, depth: depth + 1) }
-            case let .record(fields): return fields.allSatisfy {
-                bytes -= $0.0.utf8.count
-                return fits($0.1, depth: depth + 1)
-            }
-            case let .string(text): bytes -= text.utf8.count
-            case .spans: return false
-            default: break
-            }
-            return bytes >= 0
-        }
-        return values.allSatisfy { fits($0, depth: 0) }
-    }
-
     static func externalSize(_ value: Value, byteLimit: Int = stateBytes) -> Int? {
         var remaining = byteLimit
         return charge(value, &remaining, valueDepth) ? byteLimit - remaining : nil

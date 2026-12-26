@@ -59,9 +59,6 @@ public enum TableScrollState: Equatable {
         .center(id: 0, innerId: nil, animated: true, focus: .init(focus: true), inset: 0)
     }
 
-    public static func CenterActionEmpty(_ f: @escaping () -> Void) -> TableScrollState {
-        .center(id: 0, innerId: nil, animated: true, focus: .init(focus: true, action: f), inset: 0)
-    }
 }
 
 public extension TableScrollState {

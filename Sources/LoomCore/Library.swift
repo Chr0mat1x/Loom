@@ -105,10 +105,6 @@ public final class LoomFunction: Equatable {
         a === b || (a.name == b.name && a.parameters == b.parameters && a.parameterTypes == b.parameterTypes && a.optional == b.optional && a.kind == b.kind && a.access == b.access && a.returnType == b.returnType && a.permission == b.permission && a.example == b.example && a.sensitive == b.sensitive && a.summary == b.summary)
     }
 
-    public func withAccess(_ access: LoomAccess) -> LoomFunction {
-        LoomFunction(name, parameters, parameterTypes: parameterTypes, optional: optional, kind: kind, access: access, returnType: returnType, permission: permission, example: example, sensitive: sensitive, summary: summary)
-    }
-
     public func renamed(_ name: String, sensitive: LoomSensitivity?) -> LoomFunction {
         LoomFunction(name, parameters, parameterTypes: parameterTypes, optional: optional, kind: kind, access: access, returnType: returnType, permission: permission, example: example, sensitive: self.sensitive ?? sensitive, summary: summary)
     }
