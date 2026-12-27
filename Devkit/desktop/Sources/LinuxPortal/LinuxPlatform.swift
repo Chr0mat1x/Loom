@@ -19,6 +19,8 @@ public final class LinuxPlatform: PlatformServicing {
     public let location: PlatformLocation
     public var application: PlatformApplication { linux }
     public let capturePermissions: PlatformCapturePermissions
+    private let screenCast: PortalScreenCastBus?
+    private let environment: [String: String]
     public let accessibility: PlatformAccessibility
     public let sounds: PlatformSounds
     public let secrets: PlatformSecrets
@@ -36,10 +38,19 @@ public final class LinuxPlatform: PlatformServicing {
     public var compositor: PlatformCompositor { base.compositor }
     public var geocoder: PlatformGeocoder { base.geocoder }
     public var biometricsAvailable: Bool { base.biometricsAvailable }
+    public var screenSharing: PlatformScreenSharing? { base.screenSharing ?? waylandSharing }
+
+    private lazy var waylandSharing: PlatformScreenSharing? = {
+        guard LinuxWaylandScreenSharing.isWaylandSession(environment) else { return nil }
+        return LinuxWaylandScreenSharing(bus: screenCast ?? HostScreenCastBus())
+    }()
     public var passkeys: PlatformPasskeys { base.passkeys }
 
-    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus & PortalAppearanceBus & PortalMemoryBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil, sounds: HostSounds? = nil, secrets: SecretServiceBus? = nil, keyboard: HostKeyboard? = nil, previewer: LinuxPreviewerBus? = nil, control: HostWindowControl = HostWindowControl()) {
+    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus & PortalAppearanceBus & PortalMemoryBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil, sounds: HostSounds? = nil, secrets: SecretServiceBus? = nil, keyboard: HostKeyboard? = nil, previewer: LinuxPreviewerBus? = nil, control: HostWindowControl = HostWindowControl(),
+         environment: [String: String] = ProcessInfo.processInfo.environment, screenCast: PortalScreenCastBus? = nil) {
         base = Platform.current
+        self.environment = environment
+        self.screenCast = screenCast
         cursor = HostCursor(over: base.cursor)
         workspace = portal.map { [base] in PortalWorkspace(bus: $0, base: base.workspace, processShell: HostPrograms(), deliver: HostMainQueue.async) } ?? base.workspace
         filePreviews = previewer.map { [workspace] in LinuxFilePreviews(bus: $0, workspace: workspace, deliver: HostMainQueue.async) } ?? base.filePreviews

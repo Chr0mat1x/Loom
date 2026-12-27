@@ -435,6 +435,7 @@ void loom_portal_start_session(uint32_t id, const char *_Nonnull session, const 
 void loom_portal_inhibit(uint32_t id, const char *_Nonnull token, const char *_Nonnull reason);
 void loom_portal_access_camera(uint32_t id, const char *_Nonnull token);
 void loom_portal_appearance(uint32_t id, void (*_Nonnull appeared)(uint32_t id, bool found, LoomPortalAppearance appearance));
+void loom_portal_screen_cast_types(uint32_t id, void (*_Nonnull types)(uint32_t id, bool known, uint32_t mask));
 void loom_portal_create_shortcuts(uint32_t id, const char *_Nonnull token, const char *_Nonnull session);
 void loom_portal_bind_shortcut(uint32_t id, const char *_Nonnull session, const char *_Nonnull shortcut, const char *_Nonnull description,
                                const char *_Nonnull trigger, const char *_Nonnull parent, const char *_Nonnull token);

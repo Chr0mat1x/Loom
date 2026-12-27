@@ -20,6 +20,7 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
     private var closures: Listeners<Void> = [:]
     private var losses: [UInt32: () -> Void] = [:]
     private var readers: [UInt32: (PortalAppearanceSnapshot?) -> Void] = [:]
+    private var screenCastReaders: [UInt32: (UInt32?) -> Void] = [:]
     private var observers: [UInt32: (PortalAppearanceSignal) -> Void] = [:]
     private var bindings: Listeners<PortalShortcutResponse> = [:]
     private var signals: [UInt32: (PortalShortcutSignal) -> Void] = [:]
@@ -160,6 +161,25 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
         loom_portal_appearance(id) { id, found, appearance in
             HostPortalBus.connected?.finish(id, found ? PortalAppearanceSnapshot(appearance) : nil)
         }
+    }
+
+    public func readScreenCastTypes(_ reply: @escaping (UInt32?) -> Void) {
+        let id: UInt32? = lock.withLock {
+            guard isConnected else { return nil }
+            let id = nextID()
+            screenCastReaders[id] = reply
+            return id
+        }
+        guard let id else { return reply(nil) }
+        loom_portal_screen_cast_types(id) { id, known, mask in
+            HostPortalBus.connected?.finishScreenCast(id, known ? mask : nil)
+        }
+    }
+
+    private func finishScreenCast(_ id: UInt32, _ types: UInt32?) {
+        let reply = lock.withLock { screenCastReaders.removeValue(forKey: id) }
+        reply?(types)
+        HostMainQueue.wake()
     }
 
     public func observe(_ handler: @escaping (PortalAppearanceSignal) -> Void) -> PlatformObservation {

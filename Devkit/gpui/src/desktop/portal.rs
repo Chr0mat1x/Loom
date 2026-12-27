@@ -16,6 +16,7 @@ use zbus::{
 };
 
 mod location;
+mod screencast;
 mod settings;
 mod shortcuts;
 
@@ -39,12 +40,14 @@ const COUNT_LIMIT: usize = 4096;
 type Event = extern "C" fn(u32, u32, u32, char_p::Raw);
 type Located = extern "C" fn(char_p::Raw, LoomLocation);
 type Appeared = extern "C" fn(u32, bool, LoomPortalAppearance);
+type ScreenCastTypes = extern "C" fn(u32, bool, u32);
 type Filter = (String, Vec<(u32, String)>);
 
 #[derive(Clone, Copy)]
 enum Reply {
     Handle(u32),
     Appearance(u32, Appeared),
+    ScreenCast(u32, ScreenCastTypes),
 }
 
 impl Reply {
@@ -60,6 +63,10 @@ impl Reply {
             Self::Appearance(id, appeared) => {
                 let appearance = message.and_then(settings::read);
                 appeared(id, appearance.is_some(), appearance.unwrap_or_default());
+            }
+            Self::ScreenCast(id, types) => {
+                let sources = message.and_then(screencast::read);
+                types(id, sources.is_some(), sources.unwrap_or(0));
             }
         }
     }
@@ -332,6 +339,11 @@ fn request(reply: Reply, interface: &str, member: &str, body: &(impl serde::Seri
 #[ffi_export]
 pub fn loom_portal_appearance(id: u32, appeared: extern "C" fn(u32, bool, LoomPortalAppearance)) {
     request(Reply::Appearance(id, appeared), settings::INTERFACE, "ReadAll", &([settings::NAMESPACE].as_slice(),));
+}
+
+#[ffi_export]
+pub fn loom_portal_screen_cast_types(id: u32, types: ScreenCastTypes) {
+    request(Reply::ScreenCast(id, types), screencast::INTERFACE, "AvailableSourceTypes", &());
 }
 
 #[ffi_export]
