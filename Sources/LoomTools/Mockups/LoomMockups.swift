@@ -89,10 +89,14 @@ public final class LoomMockupFolder {
     public func state(_ name: String) throws -> [String: Value] {
         guard mockup(named: name) != nil else { throw LoomMockupError("No mockup named \(name).") }
         guard let raw = try? LoomToolRequest.run("mockup", ["action": "state", "directory": directory.path, "name": name]),
-              case let .record(record)? = LoomJSON.decodeUTF8(raw, maxBytes: 65_536, maxNodes: 8_192, maxDepth: 24) else {
+              let text = String(data: raw, encoding: .utf8) else {
             throw LoomMockupError("\(name).json must be a JSON object.")
         }
-        return record.dictionary
+        switch LoomJSON.parse(text) {
+        case let .record(record)?: return record.dictionary
+        case let .string(message)?: throw LoomMockupError(message)
+        default: throw LoomMockupError("\(name).json must be a JSON object.")
+        }
     }
 
     public func compile(_ name: String, prelude: String) throws -> Document {
@@ -185,7 +189,7 @@ public final class LoomMockupImages: LoomImageSource {
     }
 
     public func handles(_ name: String) -> Bool {
-        mockupQuery(Bool.self, "handled", ["name": name, "fallback": fallback?.handles(name) ?? false]) ?? false
+        name.hasPrefix(Self.prefix) || fallback?.handles(name) == true
     }
 
     public func hasReadyImage(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions) -> Bool {
