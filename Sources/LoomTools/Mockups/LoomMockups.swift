@@ -87,10 +87,11 @@ public final class LoomMockupFolder {
     public func mockup(named name: String) -> LoomMockup? { entries(name).first }
 
     public func state(_ name: String) throws -> [String: Value] {
-        guard let mockup = mockup(named: name) else { throw LoomMockupError("No mockup named \(name).") }
-        guard let url = mockup.data else { return [:] }
-        let text = try String(contentsOf: url, encoding: .utf8)
-        guard case let .record(record)? = LoomJSON.parse(text) else { throw LoomMockupError("\(name).json must be a JSON object.") }
+        guard mockup(named: name) != nil else { throw LoomMockupError("No mockup named \(name).") }
+        guard let raw = try? LoomToolRequest.run("mockup", ["action": "state", "directory": directory.path, "name": name]),
+              case let .record(record)? = LoomJSON.decodeUTF8(raw, maxBytes: 65_536, maxNodes: 8_192, maxDepth: 24) else {
+            throw LoomMockupError("\(name).json must be a JSON object.")
+        }
         return record.dictionary
     }
 
@@ -102,12 +103,8 @@ public final class LoomMockupFolder {
     }
 
     public func stamps() -> [String: Date] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
-        var result: [String: Date] = [:]
-        for file in files {
-            result[file.lastPathComponent] = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-        }
-        return result
+        let values = mockupQuery([String: TimeInterval].self, "stamps", ["directory": directory.path]) ?? [:]
+        return values.mapValues { Date(timeIntervalSince1970: $0) }
     }
 
     public static func changedNames(from old: [String: Date], to new: [String: Date]) -> Set<String> {
