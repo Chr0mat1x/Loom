@@ -63,6 +63,12 @@ fn response(request: &Value) -> Option<Value> {
         "image" => mockups::image_path(&folder()?, name?)
             .map_or(Value::Null, |path| Value::string(&path.to_string_lossy())),
         "state" => Value::Record(folder()?.state(name?).ok()?),
+        "handled" => {
+            let name = name?;
+            let fallback = matches!(request.field("fallback"), Value::Bool(true));
+            fn fallback_handles(_: &str) -> bool { true }
+            Value::Bool(mockups::image_handled(name, fallback.then_some(&fallback_handles as &dyn Fn(&str) -> bool)))
+        }
         "stamps" => {
             let folder = folder()?;
             let mut record = Record::empty();

@@ -185,7 +185,7 @@ public final class LoomMockupImages: LoomImageSource {
     }
 
     public func handles(_ name: String) -> Bool {
-        name.hasPrefix(Self.prefix) || fallback?.handles(name) == true
+        mockupQuery(Bool.self, "handled", ["name": name, "fallback": fallback?.handles(name) ?? false]) ?? false
     }
 
     public func hasReadyImage(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions) -> Bool {
