@@ -87,7 +87,6 @@ public final class LoomMockupFolder {
     public func mockup(named name: String) -> LoomMockup? { entries(name).first }
 
     public func state(_ name: String) throws -> [String: Value] {
-        guard mockup(named: name) != nil else { throw LoomMockupError("No mockup named \(name).") }
         guard let raw = try? LoomToolRequest.run("mockup", ["action": "state", "directory": directory.path, "name": name]),
               let text = String(data: raw, encoding: .utf8) else {
             throw LoomMockupError("\(name).json must be a JSON object.")
