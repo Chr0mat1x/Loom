@@ -63,6 +63,19 @@ fn response(request: &Value) -> Option<Value> {
             .map_or(Value::Null, |path| Value::string(&path.to_string_lossy())),
         "image-data" => mockups::image_bytes(&folder()?, name?)
             .map_or(Value::Null, |bytes| Value::string(&loom_wire_bytes::encode_base64(&bytes))),
+        "image-pixels" => {
+            let folder = folder()?;
+            let name = name()?;
+            let record = mockups::image_bytes(&folder, name).and_then(|bytes| {
+                let decoded = loom_wire_bytes::decode_png(&bytes)?;
+                let mut record = Record::empty();
+                record.set("width", Value::Int(i64::from(decoded.width)));
+                record.set("height", Value::Int(i64::from(decoded.height)));
+                record.set("data", Value::string(&loom_wire_bytes::encode_base64(&decoded.pixels)));
+                Some(record)
+            });
+            Some(record.map_or(Value::Null, Value::Record))
+        }
         "state" => match folder()?.state(name?) {
             Ok(record) => Value::Record(record),
             Err(error) => Value::string(&error.to_string()),

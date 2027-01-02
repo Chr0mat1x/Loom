@@ -205,6 +205,24 @@ public final class LoomMockupImages: LoomImageSource {
         !name.hasPrefix(Self.prefix) && fallback?.hasReadyImage(name, size: size, scale: scale, options: options) == true
     }
 
+    private struct MockupPixels: Decodable {
+        let width: Int
+        let height: Int
+        let data: String
+    }
+
+    private func bitmap(_ pixels: MockupPixels) -> CGImage? {
+        guard pixels.width > 0, pixels.height > 0,
+              let data = Data(base64Encoded: pixels.data),
+              let provider = CGDataProvider(data: data as CFData) else { return nil }
+        let bytesPerRow = pixels.width * 4
+        guard data.count == bytesPerRow * pixels.height else { return nil }
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
+        return CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info,
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
     public func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest? {
         guard name.hasPrefix(Self.prefix) else { return fallback?.loadImage(name, size: size, scale: scale, update: update) }
         guard let url = url(name) else { update(nil, false); return nil }
@@ -218,8 +236,7 @@ public final class LoomMockupImages: LoomImageSource {
             }
             images.removeObject(forKey: key)
         }
-        let data = mockupQuery(String.self, "image-data", ["directory": folder.directory.path, "name": name]).flatMap { Data(base64Encoded: $0) }
-        let image = data.flatMap { LoomImage(data: $0)?.cgImage }
+        let image = mockupQuery(MockupPixels.self, "image-pixels", ["directory": folder.directory.path, "name": name]).flatMap { bitmap($0) }
         if let image, let stamp {
             let bytes = image.bytesPerRow.multipliedReportingOverflow(by: image.height)
             if !bytes.overflow, bytes.partialValue <= images.totalCostLimit {
