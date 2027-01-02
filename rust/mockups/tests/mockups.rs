@@ -154,6 +154,23 @@ fn image_names_are_owned_by_the_mockup_prefix() {
 }
 
 #[test]
+fn packed_image_bytes_are_a_decodable_png_of_the_written_pixels() {
+    let root = scratch("image-round-trip");
+    let folder = MockupFolder::checkout(&root);
+    let pixels = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, //
+        100, 200, 250, 255, 5, 5, 5, 255, 250, 250, 250, 255,
+    ];
+    let png = loom_wire_bytes::encode_png_rows(3, 2, 0, &pixels, true).unwrap();
+    fs::write(folder.directory().join("sample.png"), &png).unwrap();
+
+    let decoded =
+        loom_wire_bytes::decode_png(&image_bytes(&folder, "mockup:sample.png").unwrap()).unwrap();
+    assert_eq!((decoded.width, decoded.height), (3, 2));
+    assert_eq!(decoded.pixels, pixels);
+}
+
+#[test]
 fn watch_reports_a_changed_mockup_and_stops_on_drop() {
     use std::sync::mpsc::channel;
     let root = scratch("watch");
