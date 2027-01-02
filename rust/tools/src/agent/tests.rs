@@ -2627,33 +2627,8 @@ fn host_paint(
 }
 
 fn decode_png_rgba(png: &[u8]) -> (u32, u32, Vec<u8>) {
-    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-    let mut cursor = 8;
-    let mut width = 0;
-    let mut height = 0;
-    let mut idat = Vec::new();
-    while cursor + 12 <= png.len() {
-        let length = u32::from_be_bytes(png[cursor..cursor + 4].try_into().unwrap()) as usize;
-        let kind = &png[cursor + 4..cursor + 8];
-        let payload = &png[cursor + 8..cursor + 8 + length];
-        if kind == b"IHDR" {
-            width = u32::from_be_bytes(payload[0..4].try_into().unwrap());
-            height = u32::from_be_bytes(payload[4..8].try_into().unwrap());
-        } else if kind == b"IDAT" {
-            idat.extend_from_slice(payload);
-        }
-        cursor += 12 + length;
-    }
-    let stride = width as usize * 4;
-    let expected = (stride + 1) * height as usize;
-    let raw = loom_wire_bytes::inflate_zlib(&idat, expected).unwrap();
-    assert_eq!(raw.len(), expected);
-    let mut rgba = Vec::with_capacity(stride * height as usize);
-    for row in raw.chunks_exact(stride + 1) {
-        assert_eq!(row[0], 0);
-        rgba.extend_from_slice(&row[1..]);
-    }
-    (width, height, rgba)
+    let decoded = loom_wire_bytes::decode_png(png).expect("a decodable RGBA png");
+    (decoded.width, decoded.height, decoded.pixels)
 }
 
 impl Repo {
